@@ -84,6 +84,29 @@ fn only_top_level_tar_gz_expands_unless_skip_unpack_is_set() {
     }
 }
 
+#[test]
+fn device_root_paths_are_rebased_only_in_top_level_install_archives() {
+    let mut tar = Builder::new(Vec::new());
+    tar.preserve_absolute(true);
+    let mut header = Header::new_gnu();
+    header.set_entry_type(EntryType::Regular);
+    header.set_size(4);
+    header.set_mode(0o644);
+    tar.append_data(&mut header, "/lib/jsre/ext/tool.so", &b"data"[..])
+        .unwrap();
+    let body = tar.into_inner().unwrap();
+    let (mut pack, archive) = empty_pack();
+    let options = InstallPayloadOptions::default();
+    insert(&mut pack, Kind::File, "tool.tgz", &gzip(&body), options).unwrap();
+    let payload = pack.finish(archive).unwrap();
+    assert_eq!(payload.files, ["lib/jsre/ext/tool.so"]);
+    assert_eq!(regular_files(&payload)["lib/jsre/ext/tool.so"].1, b"data");
+    for (kind, name) in [(Kind::Tar, "folder"), (Kind::File, ".amr.tar")] {
+        let (mut pack, _) = empty_pack();
+        assert!(insert(&mut pack, kind, name, &body, options).is_err());
+    }
+}
+
 const MULTI_FILE_ORDER: [&str; 4] = ["lib/zeta", "bin/z-tool", "lib/alpha", "bin/a-tool"];
 
 fn assert_archive_file_order(payload: &Payload) {

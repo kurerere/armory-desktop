@@ -257,7 +257,11 @@ impl Pack {
         {
             let mut entry = entry.map_err(|_| "安装 TAR 条目损坏")?;
             let raw = entry.path().map_err(|_| "安装 TAR 路径无效")?;
-            let path = relative(raw.to_str().ok_or("安装 TAR 路径不是 UTF-8")?)?;
+            let name = raw.to_str().ok_or("安装 TAR 路径不是 UTF-8")?;
+            let path = relative(match source {
+                TarSource::TopLevel => name.strip_prefix('/').unwrap_or(name),
+                _ => name,
+            })?;
             let ty = entry.header().entry_type();
             let mode = entry.header().mode().map_err(|_| "安装 TAR 权限无效")?;
             let (path, mode) = match source {
