@@ -1,9 +1,13 @@
 use super::{
     store::Files,
     transaction::{Failure, Node, Store},
+    InstallPhase,
 };
 use crate::commands::{
-    device::{telnet::PackageLock, Connection},
+    device::{
+        telnet::{LockStep, PackageLock},
+        Connection,
+    },
     device_config::Endpoint,
 };
 use std::io::{Read, Write};
@@ -37,10 +41,18 @@ pub(super) struct Lease {
 
 impl Lease {
     pub(super) fn acquire(endpoint: &Endpoint) -> Result<Self, Failure> {
+        Self::acquire_with_progress(endpoint, &|_| {})
+    }
+
+    pub(super) fn acquire_with_progress(
+        endpoint: &Endpoint,
+        report: &dyn Fn(InstallPhase),
+    ) -> Result<Self, Failure> {
         if endpoint.transport == crate::commands::device_config::Transport::Detect {
             return Err(Failure::Rejected("设备写入前未确认传输协议".into()));
         }
         let mut connection = Connection::open_for_packages(endpoint).map_err(Failure::Rejected)?;
+        report(InstallPhase::PrepareLockDirectory);
         {
             let mut files = Files(&mut connection);
             files.ensure_directory("/tmp/.amr", 0o777, &mut Vec::new())?;
@@ -48,14 +60,22 @@ impl Lease {
             let _ = files.set_mode("/tmp/.amr", 0o777);
             let _ = files.set_mode(LOCK_DIR, 0o777);
         }
+        report(InstallPhase::OpenLockSession);
         let guard = match &connection {
-            Connection::Sylix(_) => {
-                Guard::Sylix(PackageLock::acquire(endpoint, LOCK_FILE).map_err(Failure::Rejected)?)
-            }
+            Connection::Sylix(_) => Guard::Sylix(
+                PackageLock::acquire(endpoint, LOCK_FILE, |step| {
+                    report(match step {
+                        LockStep::Request => InstallPhase::Lock,
+                        LockStep::VerifyOwner => InstallPhase::VerifyLockOwner,
+                    })
+                })
+                .map_err(Failure::Rejected)?,
+            ),
             Connection::Linux(session, _) => {
                 let mut channel = session
                     .channel_session()
                     .map_err(|_| Failure::Rejected("无法打开设备锁会话".into()))?;
+                report(InstallPhase::Lock);
                 channel
                     .exec(&linux_holder())
                     .map_err(|_| Failure::Rejected("无法请求设备安装锁".into()))?;

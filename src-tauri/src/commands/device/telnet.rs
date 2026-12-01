@@ -1,6 +1,6 @@
 use super::{dial, Endpoint, IO_TIMEOUT};
 mod lock;
-pub(in crate::commands) use lock::PackageLock;
+pub(in crate::commands) use lock::{LockStep, PackageLock};
 use std::{
     io::{BufReader, Read, Write},
     net::TcpStream,

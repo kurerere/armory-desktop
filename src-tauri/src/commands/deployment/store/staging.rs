@@ -61,6 +61,7 @@ fn registry_path(pkg: &InstalledPackage) -> String {
 impl Files<'_> {
     pub(in crate::commands::deployment) fn install_inventory(
         &mut self,
+        mut progress: impl FnMut(usize, usize),
     ) -> Result<InstallInventory, Failure> {
         let entries = self.0.inventory().map_err(Failure::Rejected)?;
         let mut inventory = InstallInventory {
@@ -68,7 +69,9 @@ impl Files<'_> {
             records: Vec::with_capacity(entries.len()),
             opaque: BTreeMap::new(),
         };
-        for package in entries {
+        let total = entries.len();
+        for (completed, package) in entries.into_iter().enumerate() {
+            progress(completed, total);
             let spec = package.spec();
             if !inventory.specs.insert(spec.clone()) {
                 return Err(Failure::Rejected("设备返回了重复的精确版本记录".into()));
@@ -92,6 +95,7 @@ impl Files<'_> {
                 }
             }
         }
+        progress(total, total);
         Ok(inventory)
     }
 

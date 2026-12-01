@@ -19,7 +19,7 @@ use flate2::read::MultiGzDecoder;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Read, Seek},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const SCRIPT_LIMIT: u64 = 256 * 1024;
@@ -623,11 +623,11 @@ pub(super) fn execute_on(
     bootstrap: bool,
     mut authorize: impl FnMut(ApplyApproval) -> Result<(), String>,
 ) -> Result<Vec<String>, Failure> {
-    report(InstallPhase::Lock);
+    report(InstallPhase::ConnectForInstall);
     let mut lease = if bootstrap {
         Lease::bootstrap(endpoint)?
     } else {
-        Lease::acquire(endpoint)?
+        Lease::acquire_with_progress(endpoint, report)?
     };
     let tmp = format!("/tmp/.amr/{}", run_id(&items)?);
     let mut progress = Progress::default();
@@ -669,6 +669,19 @@ pub(super) fn execute_on(
     outcome
 }
 
+fn counted_phase<'a>(
+    report: &'a dyn Fn(InstallPhase),
+    phase: impl Fn(usize, usize) -> InstallPhase + 'a,
+) -> impl FnMut(usize, usize) + 'a {
+    let mut last = Instant::now();
+    move |completed, total| {
+        if completed == 0 || completed == total || last.elapsed() >= Duration::from_millis(150) {
+            report(phase(completed, total));
+            last = Instant::now();
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn install(
     lease: &mut Lease,
@@ -680,7 +693,12 @@ fn install(
     report: &dyn Fn(InstallPhase),
     progress: &mut Progress,
 ) -> Result<Vec<String>, Failure> {
-    let inventory = Files(&mut lease.connection).install_inventory()?;
+    report(InstallPhase::RecheckInventory);
+    let inventory = Files(&mut lease.connection)
+        .install_inventory(counted_phase(report, |completed, total| {
+            InstallPhase::ReadRecords { completed, total }
+        }))?;
+    report(InstallPhase::CheckInstallPlan);
     let records = &inventory.records;
     if inventory.specs != *expected {
         return Err(rejected("设备清单已变化，请重新预检"));
@@ -729,7 +747,16 @@ fn install(
             return Err(rejected("应用安装计划后将缺少所需的精确依赖"));
         }
     }
-    let plan = FilePlan::for_install(lease, records, &changes, !inventory.opaque.is_empty())?;
+    let plan = FilePlan::for_install(
+        lease,
+        records,
+        &changes,
+        !inventory.opaque.is_empty(),
+        counted_phase(report, |completed, total| InstallPhase::InspectPaths {
+            completed,
+            total,
+        }),
+    )?;
     let mismatches: Vec<_> = records
         .iter()
         .filter_map(|record| {

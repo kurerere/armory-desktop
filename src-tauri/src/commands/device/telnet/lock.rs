@@ -12,8 +12,17 @@ pub(in crate::commands) struct PackageLock {
     path: String,
 }
 
+pub(in crate::commands) enum LockStep {
+    Request,
+    VerifyOwner,
+}
+
 impl PackageLock {
-    pub(in crate::commands) fn acquire(endpoint: &Endpoint, path: &str) -> Result<Self, String> {
+    pub(in crate::commands) fn acquire(
+        endpoint: &Endpoint,
+        path: &str,
+        report: impl Fn(LockStep),
+    ) -> Result<Self, String> {
         let mut owner = Control::connect(endpoint)?;
         let mut control = Control::connect(endpoint)?;
         let tty = owner.one("tty")?;
@@ -21,11 +30,13 @@ impl PackageLock {
             return Err(LOST.into());
         }
         let cmd = format!("flock -f {path} -x -H -n");
+        report(LockStep::Request);
         owner.tty.send(&cmd)?;
         let receipt = owner.tty.receive(|s| s == ACQUIRED || s == owner.prompt)?;
         if receipt.lines().last().map(str::trim) != Some(ACQUIRED) {
             return Err("未取得设备安装锁，未开始安装或卸载".into());
         }
+        report(LockStep::VerifyOwner);
         let mut candidates = Vec::new();
         for row in control.command("ps")? {
             let mut fields = row.split_ascii_whitespace();
@@ -146,7 +157,7 @@ mod tests {
         assert_eq!(other.one(&format!("cat {path}.id")).unwrap(), nonce);
         let contender = format!("flock -f {path} -x -H -n -t 1");
         for disconnect in [false, true] {
-            let mut holder = PackageLock::acquire(&endpoint, &path).unwrap();
+            let mut holder = PackageLock::acquire(&endpoint, &path, |_| {}).unwrap();
             assert_eq!(
                 other.one(&format!("flock -f {path} -x -H -F -n")).unwrap(),
                 CONTENDED

@@ -175,7 +175,35 @@ fn isolated_openssh_device() {
             no_hooks,
         )
         .unwrap();
-        let mut expected_phases = vec![InstallPhase::Lock, InstallPhase::Upload];
+        let mut expected_phases = vec![
+            InstallPhase::ConnectForInstall,
+            InstallPhase::PrepareLockDirectory,
+            InstallPhase::OpenLockSession,
+            InstallPhase::Lock,
+            InstallPhase::RecheckInventory,
+            InstallPhase::ReadRecords {
+                completed: 0,
+                total: expected.len(),
+            },
+        ];
+        if !expected.is_empty() {
+            expected_phases.push(InstallPhase::ReadRecords {
+                completed: expected.len(),
+                total: expected.len(),
+            });
+        }
+        expected_phases.extend([
+            InstallPhase::CheckInstallPlan,
+            InstallPhase::InspectPaths {
+                completed: 0,
+                total: 1,
+            },
+            InstallPhase::InspectPaths {
+                completed: 1,
+                total: 1,
+            },
+            InstallPhase::Upload,
+        ]);
         if std::env::var_os("ARMORY_QA_NO_TAR").is_none() {
             expected_phases.push(InstallPhase::Unpack);
         }

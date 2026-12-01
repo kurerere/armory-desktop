@@ -183,7 +183,15 @@ export type InstallPhase =
   | "check_manifest"
   | "read_inventory"
   | "pre_check"
+  | "connect_for_install"
+  | "prepare_lock_directory"
+  | "open_lock_session"
   | "lock"
+  | "verify_lock_owner"
+  | "recheck_inventory"
+  | { read_records: { completed: number; total: number } }
+  | "check_install_plan"
+  | { inspect_paths: { completed: number; total: number } }
   | "dependencies"
   | "download"
   | "collect"

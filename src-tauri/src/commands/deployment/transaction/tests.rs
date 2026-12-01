@@ -208,12 +208,17 @@ fn incomplete_registry_requires_approval_only_for_existing_payload_paths() {
     let incoming = record("2.0.0", &["bin/tool", "bin/new"], b"new");
     store.write("/bin/tool", b"old");
     let changes = [(Some(&before[0]), Some(&incoming))];
-    assert!(FilePlan::for_install(&mut store, &before, &changes, false)
+    let mut progress = Vec::new();
+    assert!(
+        FilePlan::for_install(&mut store, &before, &changes, false, |done, total| progress
+            .push((done, total)))
         .unwrap()
         .overwrite_paths()
-        .is_empty());
+        .is_empty()
+    );
+    assert_eq!(progress, [(0, 2), (1, 2), (2, 2)]);
     assert_eq!(
-        FilePlan::for_install(&mut store, &before, &changes, true)
+        FilePlan::for_install(&mut store, &before, &changes, true, |_, _| {})
             .unwrap()
             .overwrite_paths(),
         ["/bin/tool"]

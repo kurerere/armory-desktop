@@ -77,7 +77,7 @@ impl<'a> FilePlan<'a> {
         before: &'a [Record],
         changes: &[(Option<&'a Record>, Option<&'a Record>)],
     ) -> Result<Self, Failure> {
-        Self::build_impl(store, before, changes, false)
+        Self::build_impl(store, before, changes, false, |_, _| {})
     }
 
     pub(super) fn for_install(
@@ -85,8 +85,9 @@ impl<'a> FilePlan<'a> {
         before: &'a [Record],
         changes: &[(Option<&'a Record>, Option<&'a Record>)],
         ownership_incomplete: bool,
+        progress: impl FnMut(usize, usize),
     ) -> Result<Self, Failure> {
-        let mut plan = Self::build_impl(store, before, changes, true)?;
+        let mut plan = Self::build_impl(store, before, changes, true, progress)?;
         if ownership_incomplete {
             plan.overwrite = plan
                 .paths
@@ -104,6 +105,7 @@ impl<'a> FilePlan<'a> {
         before: &'a [Record],
         changes: &[(Option<&'a Record>, Option<&'a Record>)],
         retain_obsolete: bool,
+        mut progress: impl FnMut(usize, usize),
     ) -> Result<Self, Failure> {
         let mut claims = BTreeMap::<&str, Claims>::new();
         let mut leaving = BTreeSet::new();
@@ -136,7 +138,9 @@ impl<'a> FilePlan<'a> {
             }
         }
         let mut plan = Self::default();
-        for (path, c) in claims {
+        let total = claims.len();
+        for (completed, (path, c)) in claims.into_iter().enumerate() {
+            progress(completed, total);
             let action = if let Some(writer) = c.incoming {
                 if !writer.fingerprints.contains_key(path) {
                     return Err(Failure::Rejected(format!("安装载荷缺少文件指纹：{path}")));
@@ -168,6 +172,7 @@ impl<'a> FilePlan<'a> {
             };
             plan.paths.insert(path, action);
         }
+        progress(total, total);
         Ok(plan)
     }
 
