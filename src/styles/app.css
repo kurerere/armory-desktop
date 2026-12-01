@@ -668,9 +668,17 @@ dialog::backdrop,
   display: flex;
   flex: 1;
   align-items: center;
+  gap: 24px;
   min-inline-size: 0;
   align-self: stretch;
-  padding-inline: 14px 8px;
+  padding-inline: 18px 12px;
+}
+
+.catalog-summary {
+  display: grid;
+  flex: 1;
+  min-inline-size: 0;
+  gap: 6px;
 }
 
 label.catalog-body {
@@ -695,29 +703,49 @@ label.catalog-body:hover {
   border-color: var(--accent);
 }
 
-.catalog-version {
+.badge-pill.catalog-version {
+  flex: none;
   max-inline-size: 42%;
-}
-
-.catalog-tags {
-  display: flex;
-  max-inline-size: 38%;
-}
-
-.catalog-version,
-.catalog-tags > .badge-pill {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
 }
 
-.catalog-author {
-  max-inline-size: 24%;
+.catalog-metadata {
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+  min-inline-size: 0;
+  max-inline-size: 32%;
+  color: var(--ctl-fg);
+  font-size: 12px;
+}
+
+.catalog-byline,
+.catalog-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .catalog-date {
-  flex: none;
-  max-inline-size: 40%;
+  flex-shrink: 0;
+  max-inline-size: 100%;
+}
+
+.catalog-byline > span + .catalog-date {
+  margin-inline-start: 4px;
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 10px;
+}
+
+.catalog-tags > .badge-pill {
+  display: block;
 }
 
 .catalog-action {
@@ -734,15 +762,41 @@ label.catalog-body:hover {
   color: var(--ctl-fg);
 }
 
-@container (width < 480px) {
-  .catalog-tags {
-    display: none;
+@container (width < 640px) {
+  .catalog-body {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    gap: 8px;
+    padding-inline: 14px 4px;
+  }
+
+  .catalog-summary {
+    flex: none;
+    gap: 4px;
+  }
+
+  .catalog-metadata {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    max-inline-size: none;
+  }
+
+  .catalog-byline {
+    flex-shrink: 0;
+    max-inline-size: 65%;
   }
 }
 
-@container (width < 340px) {
-  .catalog-author {
+@container (width < 480px) {
+  .catalog-tags,
+  .catalog-metadata:not(:has(.catalog-byline)) {
     display: none;
+  }
+
+  .catalog-byline {
+    max-inline-size: 100%;
   }
 }
 

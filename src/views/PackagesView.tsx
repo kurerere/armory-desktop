@@ -7,16 +7,16 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/solid/tooltip"
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js"
 import { formatPackageSpec, isInstallablePackage, isTauriRuntime } from "../lib/armory-api"
 import type { PackageTarget, RepoEntry, SearchResponse } from "../lib/types"
-import { ClearIcon, CrossIcon, DownloadIcon, FilterIcon, InstallIcon, RefreshIcon, SpinnerIcon } from "../components/Icons"
+import { AccountIcon, ClearIcon, CrossIcon, DownloadIcon, FilterIcon, InstallIcon, RefreshIcon, SpinnerIcon } from "../components/Icons"
 import { PackageSearch } from "../components/PackageSearch"
 import { IconAction } from "../components/IconAction"
 import { RepoTabList } from "../components/RepoTabList"
 
-const ROW_HEIGHT = 56
+const ROW_HEIGHT = 88
 const ROW_GAP = 8
-const ROW_STRIDE = ROW_HEIGHT + ROW_GAP
+export const CATALOG_ROW_STRIDE = ROW_HEIGHT + ROW_GAP
 const OVERSCAN = 4
-const PREFETCH_DISTANCE = 2 * ROW_STRIDE
+const PREFETCH_DISTANCE = 2 * CATALOG_ROW_STRIDE
 
 export interface PackagesViewProps {
   repos: RepoEntry[]
@@ -67,9 +67,9 @@ export function PackagesView(props: PackagesViewProps) {
 
   const [scrollRegion, setScrollRegion] = createSignal<HTMLDivElement>()
   const [viewport, setViewport] = createSignal({ top: 0, height: 0 })
-  const firstRow = (top: number) => Math.max(0, Math.floor(top / ROW_STRIDE) - OVERSCAN)
+  const firstRow = (top: number) => Math.max(0, Math.floor(top / CATALOG_ROW_STRIDE) - OVERSCAN)
   const lastRow = (top: number, height: number) =>
-    height > 0 ? Math.ceil((top + height) / ROW_STRIDE) + OVERSCAN : 16 + OVERSCAN
+    height > 0 ? Math.ceil((top + height) / CATALOG_ROW_STRIDE) + OVERSCAN : 16 + OVERSCAN
   const start = createMemo(() => Math.min(packages().length, firstRow(viewport().top)))
   const end = createMemo(() => Math.min(packages().length, lastRow(viewport().top, viewport().height)))
 
@@ -115,7 +115,7 @@ export function PackagesView(props: PackagesViewProps) {
       const count = packages().length
       if (!count) return checkingHiddenRows() ? undefined : page.pageNum
       const { top, height } = viewport()
-      if (scrollRegion() && height > 0 && count * ROW_STRIDE - top - height <= PREFETCH_DISTANCE) return page.pageNum
+      if (scrollRegion() && height > 0 && count * CATALOG_ROW_STRIDE - top - height <= PREFETCH_DISTANCE) return page.pageNum
     },
     (pageNum) => { if (pageNum !== undefined) props.onLoadMore() }
   )
@@ -261,7 +261,7 @@ export function PackagesView(props: PackagesViewProps) {
                 aria-label="制品列表"
                 tabindex={0}
               >
-                <div aria-hidden="true" style={{ height: `${start() * ROW_STRIDE}px` }} />
+                <div aria-hidden="true" style={{ height: `${start() * CATALOG_ROW_STRIDE}px` }} />
                 <For each={packages().slice(start(), end())}>
                   {(pkg, index) => {
                     const page = props.searchResult
@@ -279,37 +279,45 @@ export function PackagesView(props: PackagesViewProps) {
                             <Checkbox class="catalog-selection sr-only" value={spec} aria-label={`选择软件包 ${spec}`} />
                           </Show>
 
-                          <span class="min-w-0 flex-1">
+                          <span class="catalog-summary">
                             <span class="flex min-w-0 items-center gap-2">
-                              <span class="mono truncate text-[13.5px] font-semibold" title={name()}>{name()}</span>
+                              <span class="mono truncate text-[14px] font-semibold" dir="rtl" title={name()}>
+                                <bdi dir="ltr">{name()}</bdi>
+                              </span>
                               <Show when={pkg.version}>
                                 {(version) => (
-                                  <span class="badge-pill tabular mono catalog-version" data-tone="accent" title={version()}>
+                                  <span class="badge-pill tabular mono catalog-version" title={version()}>
                                     v{version()}
                                   </span>
                                 )}
                               </Show>
-                              <Show when={tags().length > 0}>
-                                <span class="catalog-tags min-w-0 gap-1.5">
+                            </span>
+                            <Show when={pkg.description}>
+                              <span class="truncate text-[13px] text-[var(--fg-secondary)]" title={pkg.description}>{pkg.description}</span>
+                            </Show>
+                          </span>
+                          <Show when={pkg.userName || pkg.publishedTime || tags().length}>
+                            <span class="catalog-metadata">
+                              <Show when={pkg.userName || pkg.publishedTime}>
+                                <span class="catalog-byline">
+                                  <Show when={pkg.userName}>
+                                    <AccountIcon size={12} class="shrink-0" />
+                                    <span class="truncate" title={pkg.userName}>{pkg.userName}</span>
+                                  </Show>
+                                  <Show when={pkg.publishedTime}>
+                                    <span class="catalog-date tabular truncate" title={pkg.publishedTime}>{formatDateLabel(pkg.publishedTime)}</span>
+                                  </Show>
+                                </span>
+                              </Show>
+                              <Show when={tags().length}>
+                                <span class="catalog-tags">
                                   <For each={tags()}>
-                                    {(tag) => <span class="badge-pill min-w-0" title={tag}>{tag}</span>}
+                                    {(tag) => <span class="badge-pill truncate" title={tag}>{tag}</span>}
                                   </For>
                                 </span>
                               </Show>
                             </span>
-
-                            <span class="mt-1 flex min-w-0 items-center gap-2.5 whitespace-nowrap text-[12px] text-[var(--ctl-fg)]">
-                              <Show when={pkg.description}>
-                                <span class="truncate text-[var(--fg-secondary)]" title={pkg.description}>{pkg.description}</span>
-                              </Show>
-                              <Show when={pkg.userName}>
-                                <span class="catalog-author truncate" title={pkg.userName}>{pkg.userName}</span>
-                              </Show>
-                              <span class="catalog-date tabular truncate" title={pkg.publishedTime}>
-                                {formatDateLabel(pkg.publishedTime)}
-                              </span>
-                            </span>
-                          </span>
+                          </Show>
                         </Dynamic>
 
                         <div class="catalog-action">
@@ -348,7 +356,7 @@ export function PackagesView(props: PackagesViewProps) {
                     )
                   }}
                 </For>
-                <div aria-hidden="true" style={{ height: `${(packages().length - end()) * ROW_STRIDE}px` }} />
+                <div aria-hidden="true" style={{ height: `${(packages().length - end()) * CATALOG_ROW_STRIDE}px` }} />
                 <Show when={props.loadingMore}>
                   <div class="catalog-tail" role="status" aria-label="正在加载更多制品">
                     <SpinnerIcon class="shrink-0" />

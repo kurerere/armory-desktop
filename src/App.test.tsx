@@ -15,6 +15,7 @@ import {
   setRepo,
 } from "./lib/armory-api"
 import type { InstallTaskResult, PackageItem, RepoEntry } from "./lib/types"
+import { CATALOG_ROW_STRIDE } from "./views/PackagesView"
 
 const agent = createAgent()
 
@@ -22,7 +23,6 @@ const catalogPackage: PackageItem = {
   namespace: "qa", name: "pkg", version: "1.0.0", installable: true,
   description: "", labels: [], userName: "", publishedTime: "",
 }
-const catalogRowStride = 64
 
 function seedPagedCatalog() {
   const key = "armory-desktop-fallback-state-v1"
@@ -36,11 +36,11 @@ function seedPagedCatalog() {
 }
 
 function setCatalogViewport(list: HTMLElement) {
-  Object.defineProperty(list, "clientHeight", { configurable: true, value: 4 * catalogRowStride })
+  Object.defineProperty(list, "clientHeight", { configurable: true, value: 4 * CATALOG_ROW_STRIDE })
 }
 
 function scrollCatalog(list: HTMLElement, firstRow: number) {
-  list.scrollTop = firstRow * catalogRowStride
+  list.scrollTop = firstRow * CATALOG_ROW_STRIDE
   fireEvent.scroll(list)
 }
 
