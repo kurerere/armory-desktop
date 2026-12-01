@@ -58,7 +58,7 @@ export function Sidebar(props: SidebarProps) {
         aria-controls="sidebar-navigation"
         onClick={() => setCollapsed((value) => !value)}
       >
-        <ChevronRightIcon size={18} />
+        <ChevronRightIcon size={16} />
       </button>
 
       <nav id="sidebar-navigation" class="sidebar-navigation" aria-label="功能分区">
