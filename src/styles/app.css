@@ -728,6 +728,18 @@ dialog::backdrop,
   gap: 4px;
 }
 
+.record-body.catalog-body {
+  position: relative;
+  padding-inline-start: 40px;
+}
+
+.catalog-selection {
+  position: absolute;
+  inset-inline-start: 12px;
+  inset-block-start: 50%;
+  translate: 0 -50%;
+}
+
 label.catalog-body {
   cursor: pointer;
 }

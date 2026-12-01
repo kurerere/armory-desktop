@@ -547,7 +547,7 @@ describe("Armory Desktop", () => {
     await user.click(screen.getByRole("tab", { name: "internal" }))
     await screen.findByRole("checkbox", { name: "选择软件包 @acoinfo/vsoa-gateway@1.8.0" })
     const blocked = screen.getByRole("button", { name: "安装选中 (2)" })
-    expect(blocked.getAttribute("aria-disabled")).toBe("true")
+    expect(blocked.matches(":disabled")).toBe(true)
     await user.click(blocked)
     expect(screen.queryByRole("dialog")).toBeNull()
 

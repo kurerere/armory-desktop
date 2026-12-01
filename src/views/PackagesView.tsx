@@ -1,6 +1,6 @@
 import { Dynamic } from "@solidjs/web"
 import { Button } from "@ui-sdk/solid/button"
-import { Checkbox, CheckboxGroup } from "@ui-sdk/solid/checkbox"
+import { Checkbox, CheckboxGroup, CheckboxIndicator } from "@ui-sdk/solid/checkbox"
 import { Tabs, TabsPanel } from "@ui-sdk/solid/tabs"
 import { Toggle } from "@ui-sdk/solid/toggle"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/solid/tooltip"
@@ -159,15 +159,17 @@ export function PackagesView(props: PackagesViewProps) {
       <div class="flex min-h-0 flex-1 flex-col gap-4"
         style={{ "--catalog-row-height": `${ROW_HEIGHT}px`, "--catalog-row-gap": `${ROW_GAP}px` }}>
         <div class="flex shrink-0 flex-wrap items-center gap-2.5">
-          <PackageSearch keyword={props.keyword} names={packages().map((pkg) => pkg.name)} repo={activeRepo()}
-            installableOnly={props.installableOnly} onSearch={props.onSearch} />
-          <Tooltip>
-            <TooltipTrigger class="icon-btn catalog-filter" aria-label="仅显示可安装" ref={(element) => { filterButton = element }}
-              render={(attrs) => <Toggle {...attrs} pressed={props.installableOnly} onPressedChange={changeInstallabilityFilter} />}>
-              <FilterIcon />
-            </TooltipTrigger>
-            <TooltipContent>{props.installableOnly ? "仅显示可安装（已开启）" : "仅显示可安装（已关闭）"}</TooltipContent>
-          </Tooltip>
+          <div class="flex min-w-0 flex-[1_1_17rem] items-center gap-2">
+            <PackageSearch keyword={props.keyword} names={packages().map((pkg) => pkg.name)} repo={activeRepo()}
+              installableOnly={props.installableOnly} onSearch={props.onSearch} />
+            <Tooltip>
+              <TooltipTrigger class="icon-btn catalog-filter" aria-label="仅显示可安装" ref={(element) => { filterButton = element }}
+                render={(attrs) => <Toggle {...attrs} pressed={props.installableOnly} onPressedChange={changeInstallabilityFilter} />}>
+                <FilterIcon />
+              </TooltipTrigger>
+              <TooltipContent>{props.installableOnly ? "仅显示可安装（已开启）" : "仅显示可安装（已关闭）"}</TooltipContent>
+            </Tooltip>
+          </div>
 
           <Show when={isTauriRuntime()}>
             <Button class="action-btn" onClick={(event) => props.onOpenInstall([], event.currentTarget, "local")}>从本地安装</Button>
@@ -178,16 +180,15 @@ export function PackagesView(props: PackagesViewProps) {
 
           <Show when={props.selectedPackages.length > 0}>
             <div class="flex items-center gap-2">
-              <IconAction
-                label={`安装选中 (${props.selectedPackages.length})`}
-                disabled={props.selectionChecking}
-                onClick={(event) =>
-                  props.onOpenInstall(props.selectedPackages, event.currentTarget)
-                }
-              >
-                <InstallIcon />
-              </IconAction>
-              <IconAction label="清空选择" onClick={() => props.onSelectionChange([])}>
+              <Button class="primary-btn tabular" disabled={props.selectionChecking}
+                onClick={(event) => props.onOpenInstall(props.selectedPackages, event.currentTarget)}>
+                <Show when={props.selectionChecking} fallback={<InstallIcon />}><SpinnerIcon /></Show>
+                安装选中 ({props.selectedPackages.length})
+              </Button>
+              <IconAction label="清空选择" onClick={() => {
+                filterButton?.focus()
+                props.onSelectionChange([])
+              }}>
                 <ClearIcon />
               </IconAction>
             </div>
@@ -276,7 +277,9 @@ export function PackagesView(props: PackagesViewProps) {
                       <div class="list-card list-row record-row catalog-row catalog-result" data-catalog-row={start() + index()}>
                         <Dynamic component={selectable() ? "label" : "div"} class="record-body catalog-body">
                           <Show when={selectable()}>
-                            <Checkbox class="catalog-selection sr-only" value={spec} aria-label={`选择软件包 ${spec}`} />
+                            <Checkbox class="catalog-selection" value={spec} aria-label={`选择软件包 ${spec}`}>
+                              <CheckboxIndicator />
+                            </Checkbox>
                           </Show>
 
                           <span class="record-summary">
@@ -382,14 +385,14 @@ export function PackagesView(props: PackagesViewProps) {
 
   return (
     <div class="flex h-full flex-col gap-5">
-      <header class="flex shrink-0 flex-wrap items-center justify-between gap-3">
-        <div class="flex min-w-0 items-baseline gap-3">
+      <header class="flex shrink-0 items-center justify-between gap-3">
+        <div class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
           <h1 class="shrink-0 text-[20px] font-semibold tracking-tight text-[var(--fg)]">
             制品仓库
           </h1>
           <Show when={activeRepo()}>
             {(repo) => (
-              <span class="mono truncate text-[12px] text-[var(--ctl-fg)]">
+              <span class="mono truncate text-[12px] text-[var(--ctl-fg)]" title={repo().url}>
                 {repo().url}
               </span>
             )}
