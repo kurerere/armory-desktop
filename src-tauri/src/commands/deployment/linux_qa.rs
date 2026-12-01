@@ -202,8 +202,62 @@ fn isolated_openssh_device() {
                 completed: 1,
                 total: 1,
             },
-            InstallPhase::Upload,
+            InstallPhase::PrepareUpload,
         ]);
+        if std::env::var_os("ARMORY_QA_NO_TAR").is_none() {
+            expected_phases.extend([
+                InstallPhase::PackFiles {
+                    completed: 0,
+                    total: 1,
+                },
+                InstallPhase::PackFiles {
+                    completed: 1,
+                    total: 1,
+                },
+            ]);
+            let bytes: Vec<_> = phases
+                .borrow()
+                .iter()
+                .filter_map(|phase| match phase {
+                    InstallPhase::UploadArchive { completed, total } => Some((*completed, *total)),
+                    _ => None,
+                })
+                .collect();
+            assert!(bytes.len() >= 2);
+            let size = bytes[0].1;
+            assert!(size > 0);
+            assert_eq!(bytes[0], (0, size));
+            assert_eq!(bytes.last(), Some(&(size, size)));
+            assert!(bytes.windows(2).all(|p| p[0].0 < p[1].0 && p[1].1 == size));
+            expected_phases.extend(
+                bytes
+                    .iter()
+                    .map(|&(completed, total)| InstallPhase::UploadArchive { completed, total }),
+            );
+        } else {
+            expected_phases.extend([
+                InstallPhase::UploadFiles {
+                    completed: 0,
+                    total: 1,
+                },
+                InstallPhase::UploadFiles {
+                    completed: 1,
+                    total: 1,
+                },
+            ]);
+        }
+        if !expected.is_empty() {
+            expected_phases.extend([
+                InstallPhase::BackupFiles {
+                    completed: 0,
+                    total: 1,
+                },
+                InstallPhase::BackupFiles {
+                    completed: 1,
+                    total: 1,
+                },
+            ]);
+        }
         if std::env::var_os("ARMORY_QA_NO_TAR").is_none() {
             expected_phases.push(InstallPhase::Unpack);
         }
@@ -282,6 +336,31 @@ fn isolated_openssh_device() {
     }
     verify_payload_directory_visibility(&ep);
     verify_failed_uninstall(&ep);
+    verify_multi_file_install(&ep);
+}
+
+fn verify_multi_file_install(ep: &Endpoint) {
+    let names: Vec<_> = (0..24).map(|i| format!("binary-{i}")).collect();
+    let mut seed = 17u32;
+    let payload: Vec<_> = (0..256 * 1024)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        })
+        .collect();
+    let files: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), payload.as_slice(), 0o755))
+        .collect();
+    let kit = fixture_item("@qa/binaries@1.0.0", "opt", &files, &[]);
+    let started = std::time::Instant::now();
+    fixture_apply(ep, Install(vec![kit], &|_| ())).unwrap();
+    eprintln!("24 files / 6 MiB install: {:?}", started.elapsed());
+    for name in names {
+        assert_eq!(contents(ep, &format!("/opt/armory-qa/{name}")), payload);
+    }
 }
 
 fn installed_record(ep: &Endpoint, path: &str) -> Record {

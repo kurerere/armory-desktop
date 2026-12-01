@@ -198,6 +198,12 @@ export type InstallPhase =
   | "pack"
   | "authorize"
   | "upload"
+  | "prepare_upload"
+  | { pack_files: { completed: number; total: number } }
+  | { upload_files: { completed: number; total: number } }
+  | { upload_archive: { completed: number; total: number } }
+  | "prepare_hooks"
+  | { backup_files: { completed: number; total: number } }
   | "pre_install"
   | "unpack"
   | "post_install"

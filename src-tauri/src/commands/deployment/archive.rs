@@ -2,9 +2,10 @@ use super::{
     lease::Lease,
     store::Files,
     transaction::{rejected, Failure, StagedPath},
+    InstallPhase,
 };
 use flate2::{write::GzEncoder, Compression};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{
     collections::BTreeSet,
     fs::File,
@@ -120,7 +121,12 @@ impl Pack {
             .map_err(|_| invalid())
     }
 
-    pub(super) fn upload(self, lease: &mut Lease, remote: &str) -> Result<(), Failure> {
+    pub(super) fn upload(
+        self,
+        lease: &mut Lease,
+        remote: &str,
+        report: &dyn Fn(InstallPhase),
+    ) -> Result<(), Failure> {
         self.archive
             .into_inner()
             .and_then(GzEncoder::finish)
@@ -128,9 +134,25 @@ impl Pack {
         let mut reader = self.file.reopen().map_err(|_| invalid())?;
         let size = reader.metadata().map_err(|_| invalid())?.len();
         let path = StagedPath::new(remote.into());
-        Files(&mut lease.connection)
-            .upload_file(&path, &mut reader, size, 0o600)
-            .map(|_| ())
+        let mut last = Instant::now();
+        report(InstallPhase::UploadArchive {
+            completed: 0,
+            total: size,
+        });
+        Files(&mut lease.connection).upload_file(&path, &mut reader, size, 0o600, |completed| {
+            if completed < size && last.elapsed() >= Duration::from_millis(150) {
+                report(InstallPhase::UploadArchive {
+                    completed,
+                    total: size,
+                });
+                last = Instant::now();
+            }
+        })?;
+        report(InstallPhase::UploadArchive {
+            completed: size,
+            total: size,
+        });
+        Ok(())
     }
 }
 

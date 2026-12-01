@@ -43,6 +43,32 @@ enum Part<'a> {
 fn walk_payload(
     item: &InstallItem,
     plan: &FilePlan<'_>,
+    visit: impl FnMut(Part<'_>, &mut dyn Read) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    let bad = || rejected("无法读取已校验的安装包");
+    let mut decoded = MultiGzDecoder::new(item.payload.archive.reopen().map_err(|_| bad())?);
+    if item.record.files.len() < 2 {
+        return visit_payload(item, plan, decoded, visit);
+    }
+    std::thread::scope(|scope| {
+        let (reader, mut writer) = io::pipe().map_err(|_| bad())?;
+        let producer = std::thread::Builder::new()
+            .spawn_scoped(scope, move || io::copy(&mut decoded, &mut writer))
+            .map_err(|_| bad())?;
+        let visited = visit_payload(item, plan, reader, visit);
+        let produced = producer.join();
+        visited?;
+        match produced.map_err(|_| bad())? {
+            Err(err) if err.kind() != io::ErrorKind::BrokenPipe => Err(bad()),
+            _ => Ok(()),
+        }
+    })
+}
+
+fn visit_payload(
+    item: &InstallItem,
+    plan: &FilePlan<'_>,
+    source: impl Read,
     mut visit: impl FnMut(Part<'_>, &mut dyn Read) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     let bad = || rejected("已校验的安装包与文件清单不一致");
@@ -56,11 +82,7 @@ fn walk_payload(
         .collect();
     let mut scripts: BTreeSet<_> = item.payload.scripts.iter().map(String::as_str).collect();
     let mut registry: BTreeSet<_> = item.payload.registry.iter().map(String::as_str).collect();
-    let source = item.payload.archive.reopen().map_err(|_| bad())?;
-    for entry in tar::Archive::new(MultiGzDecoder::new(source))
-        .entries()
-        .map_err(|_| bad())?
-    {
+    for entry in tar::Archive::new(source).entries().map_err(|_| bad())? {
         let mut entry = entry.map_err(|_| bad())?;
         let path = entry
             .path()
@@ -175,6 +197,7 @@ fn payload_script(item: &InstallItem, name: &str) -> Result<Option<Vec<u8>>, Fai
 struct Staging<'a> {
     lease: &'a mut Lease,
     pack: Option<Pack>,
+    upload_parent: String,
 }
 
 enum Followed {
@@ -196,7 +219,11 @@ impl Staging<'_> {
                 let mut files = Files(&mut self.lease.connection);
                 if let Some((parent, _)) = path.rsplit_once('/').filter(|(dir, _)| !dir.is_empty())
                 {
-                    files.ensure_upload_directory(parent)?;
+                    if parent != self.upload_parent {
+                        files.ensure_upload_directory(parent)?;
+                        self.upload_parent.clear();
+                        self.upload_parent.push_str(parent);
+                    }
                 }
                 files.upload_tree_file(path, data, size)
             }
@@ -215,7 +242,14 @@ impl Staging<'_> {
             Some(pack) => pack.directory(path, mode),
             None => {
                 let mut created = Vec::new();
-                Files(&mut self.lease.connection).ensure_directory(path, mode as i32, &mut created)
+                Files(&mut self.lease.connection).ensure_directory(
+                    path,
+                    mode as i32,
+                    &mut created,
+                )?;
+                self.upload_parent.clear();
+                self.upload_parent.push_str(path);
+                Ok(())
             }
         }
     }
@@ -327,6 +361,7 @@ fn stage_package(
     item: &InstallItem,
     plan: &FilePlan<'_>,
     registry: &str,
+    mut finished_leaf: impl FnMut(),
 ) -> Result<(), Failure> {
     let bad = || rejected("已校验的安装包与文件清单不一致");
     let followed =
@@ -334,25 +369,32 @@ fn stage_package(
             true => followed_links(item)?,
             false => BTreeMap::new(),
         };
-    walk_payload(item, plan, |part, data| match part {
-        Part::Script { name, size, .. } => {
-            staging.file(&format!("{registry}/{name}"), data, size, host_file_mode())
-        }
-        Part::RegistryFile { name, size, .. } => {
-            staging.file(&format!("{registry}/{name}"), data, size, host_file_mode())
-        }
-        Part::RegistryDirectory { name, mode } => {
-            staging.directory(&format!("{registry}/{name}"), mode)
-        }
-        Part::Directory { path, mode } => staging.directory(path, mode),
-        Part::File { path, size, mode } => staging.file(path, data, size, mode),
-        Part::Link { path, target } => match followed.get(path) {
-            Some(Followed::File(bytes)) => {
-                staging.file(path, &mut &bytes[..], bytes.len() as u64, 0o777)
+    walk_payload(item, plan, |part, data| {
+        let leaf = matches!(part, Part::File { .. } | Part::Link { .. });
+        match part {
+            Part::Script { name, size, .. } => {
+                staging.file(&format!("{registry}/{name}"), data, size, host_file_mode())
             }
-            Some(Followed::Directory) => staging.directory(path, 0o755),
-            None => staging.link(path, target),
-        },
+            Part::RegistryFile { name, size, .. } => {
+                staging.file(&format!("{registry}/{name}"), data, size, host_file_mode())
+            }
+            Part::RegistryDirectory { name, mode } => {
+                staging.directory(&format!("{registry}/{name}"), mode)
+            }
+            Part::Directory { path, mode } => staging.directory(path, mode),
+            Part::File { path, size, mode } => staging.file(path, data, size, mode),
+            Part::Link { path, target } => match followed.get(path) {
+                Some(Followed::File(bytes)) => {
+                    staging.file(path, &mut &bytes[..], bytes.len() as u64, 0o777)
+                }
+                Some(Followed::Directory) => staging.directory(path, 0o755),
+                None => staging.link(path, target),
+            },
+        }?;
+        if leaf {
+            finished_leaf();
+        }
+        Ok(())
     })?;
     let manifest = item.record.registry_bytes().map_err(|_| bad())?;
     staging.file(
@@ -425,8 +467,10 @@ fn backup_files(
     items: &[InstallItem],
     current: &[Option<Record>],
     has_tar: bool,
+    mut progress: impl FnMut(usize, usize),
 ) -> Result<Vec<(String, String, String)>, Failure> {
     let mut backups = Vec::new();
+    let total = current.iter().flatten().map(|old| old.files.len()).sum();
     let mut prepared_dirs = BTreeSet::new();
     for (item, old) in items.iter().zip(current) {
         let Some(old) = old else { continue };
@@ -436,6 +480,7 @@ fn backup_files(
             item.record.namespace, item.record.name, item.record.version
         );
         for file in &old.files {
+            progress(backups.len(), total);
             let backup = format!("/tmp/.amr/backups{file}&{spec}");
             if Files(&mut lease.connection).prepare_backup(&backup, &mut prepared_dirs)?
                 != Node::Missing
@@ -465,6 +510,9 @@ fn backup_files(
             }
             backups.push((backup, file.clone(), target.clone()));
         }
+    }
+    if total != 0 {
+        progress(total, total);
     }
     Ok(backups)
 }
@@ -822,7 +870,7 @@ fn install(
         })
         .collect();
 
-    report(InstallPhase::Upload);
+    report(InstallPhase::PrepareUpload);
     Files(&mut lease.connection).ensure_directory(tmp, 0o777, &mut Vec::new())?;
     let has_tar = lease.has_install_tar()?;
     let main = &items[items.len() - 1].record;
@@ -834,18 +882,33 @@ fn install(
         let mut staging = Staging {
             pack: if has_tar { Some(Pack::new()?) } else { None },
             lease,
+            upload_parent: String::new(),
         };
+        let total = items.iter().map(|item| item.record.files.len()).sum();
+        let mut done = 0;
+        let mut files = counted_phase(report, |completed, total| {
+            if has_tar {
+                InstallPhase::PackFiles { completed, total }
+            } else {
+                InstallPhase::UploadFiles { completed, total }
+            }
+        });
+        files(0, total);
         for (item, dir) in items.iter().zip(&registry) {
-            stage_package(&mut staging, item, &plan, dir)?;
+            stage_package(&mut staging, item, &plan, dir, || {
+                done += 1;
+                files(done, total);
+            })?;
         }
         if let Some(pack) = staging.pack.take() {
-            pack.upload(staging.lease, &tar)?;
+            pack.upload(staging.lease, &tar, report)?;
         }
     }
-    for item in items {
-        if !item.record.scripts.contains_key("preinst") {
-            continue;
-        }
+    for item in items
+        .iter()
+        .filter(|item| item.record.scripts.contains_key("preinst"))
+    {
+        report(InstallPhase::PrepareHooks);
         let Some(bytes) = payload_script(item, PREINST)? else {
             return Err(rejected("已校验的安装包与文件清单不一致"));
         };
@@ -858,13 +921,23 @@ fn install(
             0o755,
         )?;
     }
-    progress.backups = backup_files(lease, items, &current, has_tar)?;
+    progress.backups = backup_files(
+        lease,
+        items,
+        &current,
+        has_tar,
+        counted_phase(report, |completed, total| InstallPhase::BackupFiles {
+            completed,
+            total,
+        }),
+    )?;
 
     let mut pre_hooks = Vec::new();
     for item in items {
         if !item.record.scripts.contains_key("preinst") {
             continue;
         }
+        report(InstallPhase::PrepareHooks);
         let dir = format!("{tmp}/{}", item.record.spec());
         let mut files = Files(&mut lease.connection);
         if let Some(hook) = Hook::read(&mut files, &dir, PREINST, item.record.spec())? {

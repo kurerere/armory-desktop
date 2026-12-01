@@ -1,6 +1,9 @@
 use super::transaction::{Failure, Node, Store};
 use crate::commands::device::{Connection, Entry};
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 use suppaftp::{FtpError, Status};
 mod staging;
 #[cfg(test)]
@@ -74,6 +77,36 @@ pub(super) fn components(path: &str) -> Result<impl Iterator<Item = &str>, Failu
 }
 
 pub(super) struct Files<'a>(pub(super) &'a mut Connection);
+
+#[derive(Default)]
+pub(super) struct PlanDirectory {
+    path: String,
+    entries: BTreeMap<String, Option<Entry>>,
+}
+
+impl PlanDirectory {
+    pub(super) fn inspect(&mut self, files: &mut Files<'_>, path: &str) -> Result<Node, Failure> {
+        let _ = components(path)?;
+        let (dir, name) = path.rsplit_once('/').unwrap();
+        let dir = if dir.is_empty() { "/" } else { dir };
+        if self.path != dir {
+            self.entries.clear();
+            if dir == "/" || files.entry(dir)?.is_some() {
+                for entry in files.0.entries(dir).map_err(Failure::Rejected)? {
+                    self.entries
+                        .entry(entry.name.clone())
+                        .and_modify(|found| *found = None)
+                        .or_insert(Some(entry));
+                }
+            }
+            self.path = dir.to_owned();
+        }
+        match self.entries.get(name) {
+            Some(None) => Err(Failure::Rejected("设备目录条目不唯一".into())),
+            entry => node(entry.and_then(Option::as_ref)),
+        }
+    }
+}
 
 impl Files<'_> {
     pub(super) fn remove(&mut self, path: &str, directory: bool) -> Result<(), Failure> {
@@ -170,7 +203,7 @@ impl Files<'_> {
             self.ensure_directory(parent, 0o777, &mut Vec::new())?;
             prepared_dirs.insert(parent.to_owned());
         }
-        node(self.child(parent, name)?)
+        node(self.child(parent, name)?.as_ref())
     }
 }
 
@@ -201,7 +234,7 @@ impl Files<'_> {
     }
 }
 
-fn node(entry: Option<Entry>) -> Result<Node, Failure> {
+fn node(entry: Option<&Entry>) -> Result<Node, Failure> {
     match entry {
         None => Ok(Node::Missing),
         Some(e) if e.directory => Ok(Node::Directory),
@@ -212,7 +245,7 @@ fn node(entry: Option<Entry>) -> Result<Node, Failure> {
 
 impl Store for Files<'_> {
     fn inspect(&mut self, path: &str) -> Result<Node, Failure> {
-        node(self.entry(path)?)
+        node(self.entry(path)?.as_ref())
     }
 
     fn rename_new(&mut self, from: &str, to: &str) -> Result<(), Failure> {

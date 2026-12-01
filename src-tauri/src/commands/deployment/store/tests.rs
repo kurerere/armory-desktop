@@ -191,6 +191,25 @@ fn ftp_paths_traverse_directory_links_and_reject_file_links() {
 }
 
 #[test]
+fn multi_file_plan_shares_listings_only_within_the_read_only_check() {
+    let disk = tempfile::tempdir().unwrap();
+    fs::create_dir(disk.path().join("bin")).unwrap();
+    let (mut connection, worker) = fixture(disk.path().to_owned(), Response::Confirm);
+    let mut files = Files(&mut connection);
+    let mut dir = PlanDirectory::default();
+    for i in 0..24 {
+        assert_eq!(
+            dir.inspect(&mut files, &format!("/bin/tool-{i}")).unwrap(),
+            Node::Missing
+        );
+    }
+    fs::write(disk.path().join("bin/tool-0"), b"new").unwrap();
+    assert_eq!(files.inspect("/bin/tool-0").unwrap(), Node::Leaf);
+    drop(connection);
+    assert_eq!(worker.join().unwrap(), 2);
+}
+
+#[test]
 fn backups_reuse_the_parent_but_observe_each_destination_live() {
     let disk = tempfile::tempdir().unwrap();
     fs::create_dir(disk.path().join("bin")).unwrap();
@@ -240,7 +259,7 @@ fn staged_ftp_upload_uses_the_transfer_receipts_only() {
     fs::write(disk.path().join("bin/final"), b"old").unwrap();
     let (mut connection, worker) = fixture(disk.path().to_owned(), Response::Confirm);
     let stage = StagedPath::new("/bin/.amr-1234567890abcdef".into());
-    let result = Files(&mut connection).upload_file(&stage, &mut &b"package"[..], 7, 0o755);
+    let result = Files(&mut connection).upload_file(&stage, &mut &b"package"[..], 7, 0o755, |_| {});
     drop(connection);
     worker.join().unwrap();
     result.unwrap();

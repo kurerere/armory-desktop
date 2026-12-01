@@ -1,14 +1,14 @@
 use super::{
     components, ftp_chmod, ftp_result, sftp_result, Connection, Failure, Files, Node, Store,
 };
-use crate::commands::deployment::{fingerprint::Fingerprint, transaction::StagedPath};
+use crate::commands::deployment::transaction::StagedPath;
 use crate::commands::{
     deployment::ownership::Record, device::ssh::files::UploadTarget, InstalledPackage,
 };
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{self, Read, Write},
+    io::{self, Read},
     path::Path,
 };
 
@@ -24,17 +24,19 @@ fn read_limited<T: Read + ?Sized>(source: &mut T, limit: u64) -> io::Result<Vec<
     Ok(bytes)
 }
 
-struct DigestReader<'a> {
+struct TransferReader<'a> {
     source: &'a mut dyn Read,
-    hash: Sha256,
+    progress: &'a mut dyn FnMut(u64),
     count: u64,
 }
 
-impl Read for DigestReader<'_> {
+impl Read for TransferReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.source.read(buf)?;
-        self.hash.update(&buf[..n]);
         self.count += n as u64;
+        if n != 0 {
+            (self.progress)(self.count);
+        }
         Ok(n)
     }
 }
@@ -210,8 +212,16 @@ impl Files<'_> {
         data: &mut dyn Read,
         size: u64,
         mode: u32,
-    ) -> Result<Fingerprint, Failure> {
-        self.upload_at(stage.as_str(), data, size, mode, UploadTarget::New)
+        progress: impl FnMut(u64),
+    ) -> Result<(), Failure> {
+        self.upload_at(
+            stage.as_str(),
+            data,
+            size,
+            mode,
+            UploadTarget::New,
+            progress,
+        )
     }
 
     pub(in crate::commands::deployment) fn upload_replace(
@@ -221,8 +231,7 @@ impl Files<'_> {
         size: u64,
         mode: u32,
     ) -> Result<(), Failure> {
-        self.upload_at(path, data, size, mode, UploadTarget::Replace)
-            .map(|_| ())
+        self.upload_at(path, data, size, mode, UploadTarget::Replace, |_| {})
     }
 
     pub(in crate::commands::deployment) fn upload_tree_file(
@@ -231,8 +240,14 @@ impl Files<'_> {
         data: &mut dyn Read,
         size: u64,
     ) -> Result<(), Failure> {
-        self.upload_at(path, data, size, 0o777, UploadTarget::ReplaceKeepingOwner)
-            .map(|_| ())
+        self.upload_at(
+            path,
+            data,
+            size,
+            0o777,
+            UploadTarget::ReplaceKeepingOwner,
+            |_| {},
+        )
     }
 
     fn upload_at(
@@ -242,14 +257,15 @@ impl Files<'_> {
         size: u64,
         mode: u32,
         target: UploadTarget,
-    ) -> Result<Fingerprint, Failure> {
+        mut progress: impl FnMut(u64),
+    ) -> Result<(), Failure> {
         let exclusive = target == UploadTarget::New;
         if size > 16 << 30 || (exclusive && self.inspect(path)? != Node::Missing) {
             return Err(Failure::Rejected("暂存位置被占用或文件过大".into()));
         }
-        let mut input = DigestReader {
+        let mut input = TransferReader {
             source: data,
-            hash: Sha256::new(),
+            progress: &mut progress,
             count: 0,
         };
         match self.0 {
@@ -287,9 +303,11 @@ impl Files<'_> {
                 let mut out = sftp
                     .open_mode(p, flags, (mode & 0o777) as i32, OpenType::File)
                     .map_err(|_| Failure::Unconfirmed("SFTP 未确认暂存文件已创建".into()))?;
-                io::copy(&mut (&mut input).take(size + 1), &mut out)
-                    .and_then(|_| out.flush())
-                    .map_err(|_| Failure::Unconfirmed("SFTP 暂存传输中断".into()))?;
+                crate::commands::device::ssh::files::write_sftp(
+                    &mut (&mut input).take(size + 1),
+                    &mut out,
+                )
+                .map_err(|_| Failure::Unconfirmed("SFTP 暂存传输中断".into()))?;
                 out.setstat(ssh2::FileStat {
                     perm: Some(mode & 0o777),
                     size: None,
@@ -306,10 +324,6 @@ impl Files<'_> {
         if input.count != size {
             return Err(Failure::Unconfirmed("暂存文件长度与清单不一致".into()));
         }
-        Ok(Fingerprint::File {
-            sha256: format!("{:x}", input.hash.finalize()),
-            size,
-            mode: mode & 0o777,
-        })
+        Ok(())
     }
 }

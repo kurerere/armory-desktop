@@ -72,6 +72,8 @@ const phaseSteps: Record<Extract<InstallPhase, string>, readonly [1 | 2 | 3 | 4,
   recheck_inventory: [3, "正在重新读取已安装版本清单"],
   check_install_plan: [3, "正在核对安装版本和依赖"],
   upload: [3, "正在上传到设备"],
+  prepare_upload: [3, "正在准备设备上传目录和传输方式"],
+  prepare_hooks: [3, "正在准备安装前脚本"],
   authorize: [3, "等待安装确认"],
   pre_install: [3, "正在执行安装前脚本"],
   unpack: [3, "正在发布制品文件"],
@@ -81,16 +83,26 @@ const phaseSteps: Record<Extract<InstallPhase, string>, readonly [1 | 2 | 3 | 4,
   cleanup: [4, "正在清理与解锁"],
 }
 
+function countedInstallStep(label: string, count: { completed: number; total: number }): string {
+  return `[3/4] ${label}（${count.completed}/${count.total}）`
+}
+
 function taskDetail(task: InstallTaskResult): string {
   switch (task.status) {
     case "queued":
     case "running": {
       const phase = task.phase
       if (phase && typeof phase === "object") {
-        const [label, count] = "read_records" in phase
-          ? ["正在读取设备安装记录", phase.read_records] as const
-          : ["正在检查目标文件路径", phase.inspect_paths] as const
-        return `[3/4] ${label}（${count.completed}/${count.total}）`
+        if ("upload_archive" in phase) {
+          const { completed, total } = phase.upload_archive
+          const size = total >= 1048576 ? `${(total / 1048576).toFixed(1)} MiB` : `${Math.ceil(total / 1024)} KiB`
+          return `[3/4] 正在上传安装归档（${Math.floor(100 * completed / total)}% · 共 ${size}）`
+        }
+        if ("read_records" in phase) return countedInstallStep("正在读取设备安装记录", phase.read_records)
+        if ("pack_files" in phase) return countedInstallStep("正在打包安装文件", phase.pack_files)
+        if ("upload_files" in phase) return countedInstallStep("正在逐项传输安装文件", phase.upload_files)
+        if ("backup_files" in phase) return countedInstallStep("正在备份旧版本文件", phase.backup_files)
+        return countedInstallStep("正在检查目标文件路径", phase.inspect_paths)
       }
       const step = phase && phaseSteps[phase]
       return step ? `[${step[0]}/4] ${step[1]}` : task.message

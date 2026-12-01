@@ -2,16 +2,22 @@ use super::{
     fingerprint::Fingerprint,
     lease::Lease,
     ownership::Record,
-    store::Files,
+    store::{Files, PlanDirectory},
     transaction::{Failure, Node, Store},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) trait InspectFiles: Store {
+    fn inspect_for_plan(&mut self, path: &str, _dir: &mut PlanDirectory) -> Result<Node, Failure> {
+        self.inspect(path)
+    }
     fn matches(&mut self, path: &str, expected: &Fingerprint) -> Result<bool, Failure>;
 }
 
 impl InspectFiles for Lease {
+    fn inspect_for_plan(&mut self, path: &str, dir: &mut PlanDirectory) -> Result<Node, Failure> {
+        dir.inspect(&mut Files(&mut self.connection), path)
+    }
     fn matches(&mut self, path: &str, expected: &Fingerprint) -> Result<bool, Failure> {
         Files(&mut self.connection).matches_fingerprint(path, expected)
     }
@@ -138,6 +144,7 @@ impl<'a> FilePlan<'a> {
             }
         }
         let mut plan = Self::default();
+        let mut dir = PlanDirectory::default();
         let total = claims.len();
         for (completed, (path, c)) in claims.into_iter().enumerate() {
             progress(completed, total);
@@ -145,7 +152,7 @@ impl<'a> FilePlan<'a> {
                 if !writer.fingerprints.contains_key(path) {
                     return Err(Failure::Rejected(format!("安装载荷缺少文件指纹：{path}")));
                 }
-                let backup = match store.inspect(path)? {
+                let backup = match store.inspect_for_plan(path, &mut dir)? {
                     Node::Directory => {
                         return Err(Failure::Rejected(format!(
                             "目标路径是目录，不能用文件覆盖：{path}"
@@ -162,7 +169,7 @@ impl<'a> FilePlan<'a> {
                     backup,
                 }
             } else if retain_obsolete {
-                if store.inspect(path)? == Node::Missing {
+                if store.inspect_for_plan(path, &mut dir)? == Node::Missing {
                     Action::Absent
                 } else {
                     Action::Retain

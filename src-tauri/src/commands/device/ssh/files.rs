@@ -15,6 +15,17 @@ const RESULT: &[u8] = b"\nARMORY_SUDO_RESULT:";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const LIST_LIMIT: usize = 16 << 20;
 
+pub(in crate::commands) fn write_sftp(
+    source: &mut impl Read,
+    file: &mut ssh2::File,
+) -> io::Result<u64> {
+    // Larger writes let libssh2 pipeline multiple SFTP packets before waiting for an ACK.
+    let mut buffer = io::BufReader::with_capacity(256 << 10, source);
+    let count = io::copy(&mut buffer, file)?;
+    file.flush()?;
+    Ok(count)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::commands) enum FileFailure {
     Rejected(String),
@@ -557,8 +568,7 @@ impl Elevated {
                     OpenType::File,
                 )
                 .map_err(|_| denied())?;
-            let copied = io::copy(&mut source.take(size + 1), &mut file).map_err(|_| denied())?;
-            file.flush().map_err(|_| denied())?;
+            let copied = write_sftp(&mut source.take(size + 1), &mut file).map_err(|_| denied())?;
             file.close().map_err(|_| denied())?;
             if copied != size {
                 return Err(rejected("上传长度与制品清单不符，未移动暂存文件"));
