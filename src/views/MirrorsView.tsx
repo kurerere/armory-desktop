@@ -75,7 +75,7 @@ export function MirrorsView(props: MirrorsViewProps) {
         </div>
       </header>
 
-      <div class="list-card">
+      <div class="record-list">
         <For each={props.repos}>
           {(repo) => (
             <MirrorRepoRow

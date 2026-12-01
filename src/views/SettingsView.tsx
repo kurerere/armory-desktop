@@ -52,20 +52,20 @@ export function SettingsView(props: SettingsViewProps) {
   }
 
   return (
-    <div class="flex flex-col gap-5">
+    <div class="record-list page-cards">
       <header class="flex items-center justify-between gap-3">
         <h1 class="text-[20px] font-semibold tracking-tight text-[var(--fg)]">
           设置
         </h1>
       </header>
 
-      <section class="list-card flex flex-col gap-4 p-4">
+      <section class="list-card settings-card">
         <h2 class="text-[14px] font-semibold text-[var(--fg)]">
           制品下载
         </h2>
 
         <form class="flex items-end gap-2.5" onSubmit={handleSaveCachePath}>
-          <Field class="flex-1">
+          <Field class="min-w-0 flex-1">
             <FieldLabel class="text-[12.5px] text-[var(--fg-secondary)]">
               本地缓存路径
             </FieldLabel>
@@ -115,7 +115,7 @@ export function SettingsView(props: SettingsViewProps) {
         </Show>
       </section>
 
-      <section class="list-card p-4">
+      <section class="list-card settings-card">
         <Field class="flex flex-row items-center justify-between gap-3">
           <FieldLabel class="shrink-0 text-[14px] font-semibold text-[var(--fg)]">
             外观

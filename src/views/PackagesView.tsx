@@ -273,20 +273,20 @@ export function PackagesView(props: PackagesViewProps) {
                     const selectable = () => isInstallablePackage(pkg)
                     const name = () => `${pkg.namespace ? `@${pkg.namespace}/` : ""}${pkg.name}`
                     return (
-                      <div class="list-card list-row catalog-row catalog-result" data-catalog-row={start() + index()}>
-                        <Dynamic component={selectable() ? "label" : "div"} class="catalog-body">
+                      <div class="list-card list-row record-row catalog-row catalog-result" data-catalog-row={start() + index()}>
+                        <Dynamic component={selectable() ? "label" : "div"} class="record-body catalog-body">
                           <Show when={selectable()}>
                             <Checkbox class="catalog-selection sr-only" value={spec} aria-label={`选择软件包 ${spec}`} />
                           </Show>
 
-                          <span class="catalog-summary">
+                          <span class="record-summary">
                             <span class="flex min-w-0 items-center gap-2">
                               <span class="mono truncate text-[14px] font-semibold" dir="rtl" title={name()}>
                                 <bdi dir="ltr">{name()}</bdi>
                               </span>
                               <Show when={pkg.version}>
                                 {(version) => (
-                                  <span class="badge-pill tabular mono catalog-version" title={version()}>
+                                  <span class="badge-pill tabular mono record-version" title={version()}>
                                     v{version()}
                                   </span>
                                 )}
@@ -320,7 +320,7 @@ export function PackagesView(props: PackagesViewProps) {
                           </Show>
                         </Dynamic>
 
-                        <div class="catalog-action">
+                        <div class="record-actions">
                           <Show
                             when={selectable()}
                             fallback={

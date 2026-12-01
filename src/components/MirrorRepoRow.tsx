@@ -54,39 +54,37 @@ export function MirrorRepoRow(props: MirrorRepoRowProps) {
   )
 
   return (
-    <div class="list-row list-row-interactive">
-      <div class="min-w-0 flex-1">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="inline-flex min-w-0 max-w-full items-center gap-1">
-            <span class="mono truncate text-[13.5px] font-semibold text-[var(--fg)]">
+    <div class="list-card list-row record-row">
+      <div class="record-body">
+        <div class="record-summary">
+          <span class="flex min-w-0 items-center gap-2">
+            <span class="mono truncate text-[14px] font-semibold" title={props.repo.alias}>
               {props.repo.alias}
             </span>
             <StatusDot active={props.repo.healthy === true}
               label={props.repo.healthy == null ? "镜像源状态未知" : props.repo.healthy ? "镜像源正常" : "镜像源异常"} />
           </span>
-          <Show when={account() === undefined}>
-            <span
-              class="badge-pill skeleton-shimmer w-14 max-w-full"
-              role="progressbar"
-              aria-label={`正在加载 ${props.repo.alias} 的账号`}
-            >
-              <span class="h-[1lh]" />
+          <span class="mono truncate text-[13px] text-[var(--fg-secondary)]" title={props.repo.url}>{props.repo.url}</span>
+        </div>
+        <Show when={account() === undefined}>
+          <span
+            class="badge-pill skeleton-shimmer w-14 max-w-full"
+            role="progressbar"
+            aria-label={`正在加载 ${props.repo.alias} 的账号`}
+          >
+            <span class="h-[1lh]" />
+          </span>
+        </Show>
+        <Show when={username()}>
+          {(name) => (
+            <span class="flex min-w-0 items-center gap-1.5 text-[12px] text-[var(--ctl-fg)]" title={name()}>
+              <AccountIcon class="shrink-0" size={11} />
+              <span class="truncate">{name()}</span>
             </span>
-          </Show>
-          <Show when={username()}>
-            {(name) => (
-              <span class="badge-pill mono max-w-full" title={name()}>
-                <AccountIcon class="shrink-0" size={11} />
-                <span class="truncate">{name()}</span>
-              </span>
-            )}
-          </Show>
-        </div>
-        <div class="mono mt-1 truncate text-[12px] text-[var(--ctl-fg)]">
-          {props.repo.url}
-        </div>
+          )}
+        </Show>
       </div>
-      <div class="flex shrink-0 items-center gap-1.5">
+      <div class="record-actions">
         <RepoAccountDialog
           repo={props.repo}
           status={account() ?? null}

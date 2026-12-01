@@ -46,7 +46,7 @@ export function AppUpdateSection(props: { updater: AppUpdater }) {
   }
 
   return (
-    <section class="list-card flex flex-col gap-2 p-4" aria-labelledby="app-update-title">
+    <section class="list-card settings-card" aria-labelledby="app-update-title">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-baseline gap-2.5">
           <h2 id="app-update-title" class="text-[14px] font-semibold text-[var(--fg)]">应用更新</h2>

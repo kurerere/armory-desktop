@@ -10,7 +10,7 @@ import { formatPackageSpec, uninstallPackage, uninstallPackageSelection } from "
 import { withoutRemovedPackages, type DevicePackageQueries } from "../lib/device-package-queries"
 import type { InstalledPackage, RemoteDevice, RemovalOutcome, RemovalReceipt, UninstallPhase } from "../lib/types"
 import { IconAction } from "./IconAction"
-import { PackageIcon, TrashIcon } from "./Icons"
+import { TrashIcon } from "./Icons"
 import { useOperationApproval } from "./OperationApprovalDialog"
 
 type Inventory =
@@ -282,8 +282,8 @@ function DeviceInventory(props: DevicePackagesProps) {
       observer.observe(el)
     }
     return (
-      <li class="package-tree-row package-tree-leaf" ref={loadDescription}>
-        <label class="package-tree-label mono cursor-pointer" translate="no">
+      <li class={row.nested ? "record-row package-tree-leaf" : "list-card record-row package-tree-leaf"} ref={loadDescription}>
+        <label class="inventory-label">
           <Show when={row.pkg.version}>
             <Checkbox aria-label={`选择 ${rowSpec()}`} checked={checked().has(rowSpec())}
               onCheckedChange={(value) => {
@@ -296,21 +296,26 @@ function DeviceInventory(props: DevicePackagesProps) {
                 })
               }}><CheckboxIndicator /></Checkbox>
           </Show>
-          <Show when={!row.nested}><PackageIcon size={14} class="shrink-0 text-[var(--ctl-fg)]" /></Show>
-          <span class="truncate">{row.nested ? `v${row.pkg.version}` : row.pkg.name}</span>
+          <span class="record-summary">
+            <span class="flex min-w-0 items-center gap-2 mono" translate="no">
+              <span class="truncate font-semibold" title={rowSpec()}>{row.nested ? `v${row.pkg.version}` : row.pkg.name}</span>
+              <Show when={!row.nested && row.pkg.version}>
+                <span class="badge-pill record-version tabular" title={row.pkg.version}>v{row.pkg.version}</span>
+              </Show>
+            </span>
+            <Show when={description()?.trim()} fallback={
+              <Show when={description() === undefined}><span aria-hidden="true" class="skeleton-shimmer block h-2 w-24 max-w-full" /></Show>
+            }>
+              {(text) => <span class="truncate text-[13px] text-[var(--fg-secondary)]" title={text()}>{text()}</span>}
+            </Show>
+          </span>
         </label>
-        <span class="package-tree-description truncate">
-          <Show when={description() !== undefined} fallback={<span aria-hidden="true" class="skeleton-shimmer block h-2 w-24 max-w-full" />}>
-            {description()?.trim()}
-          </Show>
-        </span>
-        <Show when={!row.nested}>
-          <span class="package-tree-meta mono truncate" translate="no">v{row.pkg.version}</span>
-        </Show>
-        <IconAction label={`从 ${props.device.alias} 卸载 ${rowSpec()}`} tip="卸载" destructive
-          onClick={(event) => openRemoval([row.pkg], event.currentTarget)}>
-          <TrashIcon />
-        </IconAction>
+        <div class="record-actions">
+          <IconAction label={`从 ${props.device.alias} 卸载 ${rowSpec()}`} tip="卸载" destructive
+            onClick={(event) => openRemoval([row.pkg], event.currentTarget)}>
+            <TrashIcon />
+          </IconAction>
+        </div>
       </li>
     )
   }
@@ -346,14 +351,14 @@ function DeviceInventory(props: DevicePackagesProps) {
           const namespace = group().namespace
           const ns = namespace === "global" ? "全局" : `@${namespace}`
           return (
-            <li class="package-tree-group">
+            <li>
               <Collapsible aria-label={`命名空间 ${ns}`} defaultOpen={branchState.get(ns) ?? true}
                 onOpenChange={(open) => branchState.set(ns, open)}>
                 <CollapsibleTrigger class="package-tree-branch package-tree-namespace">
                   <BranchArrow /><span class="mono truncate" translate="no">{ns}</span>
                 </CollapsibleTrigger>
                 <CollapsiblePanel>
-                  <ul class="package-tree-children" aria-label={`${ns} 软件包`}>
+                  <ul class="record-list" aria-label={`${ns} 软件包`}>
                     <For each={group().packages} keyed={([name]) => name}>{(pack) => {
                       const name = pack()[0]
                       const versions = () => pack()[1]
@@ -362,20 +367,25 @@ function DeviceInventory(props: DevicePackagesProps) {
                         <Show when={versions().length > 1} fallback={
                           <Show when={versions()[0]} keyed>{(pkg) => <VersionRow pkg={pkg} />}</Show>
                         }>
-                        <li>
+                        <li class="list-card">
                           <Collapsible aria-label={`软件包 ${id}`} defaultOpen={branchState.get(id) ?? false}
                             onOpenChange={(open) => branchState.set(id, open)}>
-                            <div class="package-tree-row">
+                            <div class="record-row">
                               <CollapsibleTrigger aria-label={`软件包 ${id}`} aria-description={`${versions().length} 个已安装版本`}
-                                class="package-tree-label package-tree-branch min-h-8">
-                                <BranchArrow /><span class="mono truncate" translate="no">{name}</span>
+                                class="inventory-label package-tree-branch">
+                                <BranchArrow />
+                                <span class="record-summary">
+                                  <span class="mono truncate font-semibold" translate="no" title={name}>{name}</span>
+                                  <span class="text-[12px] text-[var(--ctl-fg)]">{versions().length} 个版本</span>
+                                </span>
                               </CollapsibleTrigger>
-                              <span class="package-tree-meta truncate">{versions().length} 个版本</span>
-                              <IconAction label={`从 ${props.device.alias} 卸载 ${id} 的全部版本`} tip="卸载全部版本" destructive
-                                onClick={(event) => openRemoval([{ ...versions()[0], version: "" }], event.currentTarget)}><TrashIcon /></IconAction>
+                              <div class="record-actions">
+                                <IconAction label={`从 ${props.device.alias} 卸载 ${id} 的全部版本`} tip="卸载全部版本" destructive
+                                  onClick={(event) => openRemoval([{ ...versions()[0], version: "" }], event.currentTarget)}><TrashIcon /></IconAction>
+                              </div>
                             </div>
                             <CollapsiblePanel>
-                              <ul class="package-tree-children" aria-label={`${id} 已安装版本`}>
+                              <ul class="package-versions" aria-label={`${id} 已安装版本`}>
                                 <For each={versions()}>{(pkg) => <VersionRow pkg={pkg} nested />}</For>
                               </ul>
                             </CollapsiblePanel>
@@ -396,7 +406,7 @@ function DeviceInventory(props: DevicePackagesProps) {
   }
 
   return (
-    <div class="border-t border-[var(--line)]" ref={inventoryStart} tabindex={-1}>
+    <div class="device-inventory" ref={inventoryStart} tabindex={-1}>
       {renderInventory()}
       <AlertDialog open={Boolean(plan())} onOpenChange={(open) => { if (!open && !inFlight) setPlan(null) }}>
         <AlertDialogBackdrop />

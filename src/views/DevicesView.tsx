@@ -102,7 +102,7 @@ export function DevicesView(props: DevicesViewProps) {
   }
 
   return (
-    <div class="flex flex-col gap-2">
+    <div class="record-list page-cards">
       <header class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-baseline gap-3">
           <h1 class="text-[20px] font-semibold tracking-tight text-[var(--fg)]">
@@ -135,21 +135,21 @@ export function DevicesView(props: DevicesViewProps) {
             {(device) => (
                 <Collapsible class="list-card" aria-label={`设备 ${device().alias}`}
                   render={(attrs) => <section {...attrs} />}>
-                  <header class="list-row bg-[var(--card-inset)]">
-                    <CollapsibleTrigger class="device-disclosure" aria-label={`${device().alias} 已安装软件包`}>
-                      <svg aria-hidden="true" class="device-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none">
-                        <path d="m6 4 4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-                      </svg>
-                      <span class="min-w-0">
-                        <span class="flex items-center gap-2">
-                          <span class="mono truncate text-[13.5px] font-semibold text-[var(--fg)]">{device().alias}</span>
+                  <header class="list-row record-row">
+                    <CollapsibleTrigger class="record-body device-disclosure" aria-label={`${device().alias} 已安装软件包`}>
+                      <span class="record-summary">
+                        <span class="flex min-w-0 items-center gap-2">
+                          <span class="mono truncate text-[14px] font-semibold" title={device().alias}>{device().alias}</span>
                           <DeviceTelnetStatus url={device().url} refreshing={props.loading} />
+                          <svg aria-hidden="true" class="device-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none">
+                            <path d="m6 4 4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                          </svg>
                         </span>
-                        <span class="mono mt-1 block truncate text-[12px] text-[var(--ctl-fg)]">{device().url}</span>
+                        <span class="mono truncate text-[13px] text-[var(--fg-secondary)]" title={device().url}>{device().url}</span>
                       </span>
                     </CollapsibleTrigger>
 
-                    <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <div class="record-actions">
                       <IconAction
                         label={`清理设备缓存 ${device().alias}`} tip="清理缓存"
                         disabled={busyAlias() === device().alias}
