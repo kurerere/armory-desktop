@@ -398,6 +398,69 @@ pub struct InstallCheck {
     outcome: CheckOutcome,
 }
 
+enum CheckSource<'a> {
+    Mirror(&'a ConfiguredRepo),
+    Local(Arc<download::payload::LocalSource>),
+}
+
+impl CheckSource<'_> {
+    async fn skip_installed(
+        &self,
+        target: &str,
+        device: &device::Snapshot,
+        options: &InstallOptions,
+    ) -> Result<bool, String> {
+        if options.force
+            || options.reinstall_same_version
+            || !device.installed.iter().any(|p| p.spec() == target)
+        {
+            return Ok(false);
+        }
+        match self {
+            Self::Mirror(repo) => {
+                preflight::check_release(repo, target, device).await?;
+            }
+            Self::Local(source) => {
+                let source = Arc::clone(source);
+                let device = device.clone();
+                tokio::task::spawn_blocking(move || source.check_root(&device))
+                    .await
+                    .map_err(|_| "检查本地制品任务中断")??;
+            }
+        }
+        Ok(true)
+    }
+
+    async fn check(
+        self,
+        target: &str,
+        device: &device::Snapshot,
+        options: &InstallOptions,
+    ) -> Result<CheckReceipt, String> {
+        let (already_installed, dependencies) =
+            if self.skip_installed(target, device, options).await? {
+                (true, Vec::new())
+            } else {
+                let plan = match self {
+                    Self::Mirror(repo) => preflight::plan(repo, target, device).await?,
+                    Self::Local(source) => {
+                        let device = device.clone();
+                        tokio::task::spawn_blocking(move || source.plan(&device))
+                            .await
+                            .map_err(|_| "检查本地制品任务中断")??
+                    }
+                };
+                (plan.already_installed, plan.decision_order)
+            };
+        Ok(CheckReceipt {
+            platform: device.platform.clone(),
+            arch: device.arch.clone(),
+            already_installed,
+            dependencies,
+        })
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn check_install(
     app: tauri::AppHandle,
@@ -406,6 +469,7 @@ pub(crate) async fn check_install(
     from_local: Option<String>,
     options: Option<InstallOptions>,
 ) -> Result<Vec<InstallCheck>, String> {
+    let options = options.unwrap_or_default();
     let (packages, devices, local) = install_targets(packages, devices, from_local).await?;
     let mut pending = tokio::task::JoinSet::new();
     for device in devices {
@@ -417,17 +481,15 @@ pub(crate) async fn check_install(
             let state = app.state::<DesktopState>();
             let _config = state.config_lock.read().await;
             let snapshot = async {
-                if let Some(options) = options.as_ref() {
+                if options.platform.is_some() || options.arch.is_some() {
                     let endpoint = device_config::endpoint(&crate::config::load().await?, &device)?;
-                    Ok(
-                        native::install_snapshot(
-                            endpoint,
-                            options,
-                            native::SnapshotIntent::Inspect,
-                        )
-                        .await?
-                        .2,
+                    Ok(native::install_snapshot(
+                        endpoint,
+                        &options,
+                        native::SnapshotIntent::Inspect,
                     )
+                    .await?
+                    .2)
                 } else {
                     device::snapshot(&device).await
                 }
@@ -442,23 +504,15 @@ pub(crate) async fn check_install(
             for p in packages {
                 let result = async {
                     let device = snapshot.as_ref().map_err(Clone::clone)?;
-                    let plan = if let Some(local) = local.clone() {
-                        let device = device.clone();
-                        tokio::task::spawn_blocking(move || local.plan(&device))
-                            .await
-                            .map_err(|_| "检查本地制品任务中断")??
+                    let mirrors;
+                    let source = if let Some(local) = &local {
+                        CheckSource::Local(Arc::clone(local))
                     } else {
-                        let mirrors = ConfiguredRepositories::load().await?;
+                        mirrors = ConfiguredRepositories::load().await?;
                         mirrors.verify(&p)?;
-                        preflight::plan(mirrors.select(Some(&p.repo_alias))?, &p.spec, device)
-                            .await?
+                        CheckSource::Mirror(mirrors.select(Some(&p.repo_alias))?)
                     };
-                    Ok::<_, String>(CheckReceipt {
-                        platform: device.platform.clone(),
-                        arch: device.arch.clone(),
-                        already_installed: plan.already_installed,
-                        dependencies: plan.decision_order,
-                    })
+                    source.check(&p.spec, device, &options).await
                 }
                 .await;
                 let outcome = match result {
@@ -481,4 +535,119 @@ pub(crate) async fn check_install(
         results.extend(group.map_err(|_| "设备预检被中断")?);
     }
     Ok(results)
+}
+
+#[cfg(test)]
+mod check_install_tests {
+    use super::*;
+    use catalog::tests::{mirror, ok};
+    use serde_json::json;
+
+    fn device(version: &str) -> device::Snapshot {
+        device::Snapshot {
+            platform: "Linux".into(),
+            arch: "x86-64".into(),
+            release: "3.0.0".into(),
+            installed: serde_json::from_value(
+                json!([{"namespace":"qa","name":"root","version":version}]),
+            )
+            .unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn mirror_walks_dependencies_only_when_install_will_proceed() {
+        let root = "@qa/root@1.0.0";
+        for (installed, options, skip) in [
+            ("1.0.0", json!({}), true),
+            ("1.0.0", json!({"forceUpgrade": true}), true),
+            ("1.0.0", json!({"reinstallSameVersion": true}), false),
+            ("1.0.0", json!({"force": true}), false),
+            ("2.0.0", json!({}), false),
+        ] {
+            let options: InstallOptions = serde_json::from_value(options).unwrap();
+            let mut replies = vec![ok(
+                json!({"namespace":"qa","name":"root","versions":[{"version":"1.0.0","installable":true,"releases":[{"platform":"Linux","architecture":"x86-64"}]}]}),
+            )];
+            if !skip {
+                replies.extend([ok(json!([{"namespace":"qa","name":"child","version":"1.1.0","versionRangeExpression":"^1"}])), ok(json!([]))]);
+            }
+            let (url, requests) = mirror(replies);
+            let repo = ConfiguredRepo {
+                alias: None,
+                url,
+                token: None,
+                original_token: None,
+            };
+            let receipt = CheckSource::Mirror(&repo)
+                .check(root, &device(installed), &options)
+                .await
+                .unwrap();
+            assert_eq!(receipt.already_installed, installed == "1.0.0");
+            if skip {
+                assert!(receipt.dependencies.is_empty());
+            } else {
+                assert_eq!(receipt.dependencies, ["@qa/child@1.1.0"]);
+            }
+            let calls = requests.join().unwrap();
+            assert!(calls[0].starts_with("GET /v1/package/version/release/info?namespace=qa&name=root&version=1.0.0&platform=Linux&arch=x86-64 "));
+            assert!(calls[1..]
+                .iter()
+                .all(|request| request.starts_with("GET /v1/direct-dependencies?")));
+        }
+    }
+
+    #[tokio::test]
+    async fn installed_mirror_root_still_requires_the_exact_compatible_release() {
+        for (version, min, error) in [
+            ("1.1.0", "1.0.0", "版本与所选版本不一致"),
+            ("1.0.0", "4.0.0", "系统版本不满足要求"),
+        ] {
+            let (url, _) = mirror(vec![ok(
+                json!({"namespace":"qa","name":"root","versions":[{"version":version,"installable":true,"releases":[{"platform":"Linux","architecture":"x86-64","minSupportedVersion":min}]}]}),
+            )]);
+            let repo = ConfiguredRepo {
+                alias: None,
+                url,
+                token: None,
+                original_token: None,
+            };
+            let result = CheckSource::Mirror(&repo)
+                .check(
+                    "@qa/root@1.0.0",
+                    &device("1.0.0"),
+                    &InstallOptions::default(),
+                )
+                .await;
+            assert!(result.err().unwrap().contains(error));
+        }
+    }
+
+    #[tokio::test]
+    async fn installed_local_root_skips_missing_dependency_but_not_missing_root_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("chosen");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("armory.json"), json!({"name":"@qa/root","version":"1.0.0","installable":true,"dependencies":[{"name":"@qa/missing","version":"1.0.0"}],"platforms":[{"name":"Generic","arch":"noarch","files":["tool"]}]}).to_string()).unwrap();
+        std::fs::write(root.join("tool"), b"fixture").unwrap();
+        let local = Arc::new(download::payload::LocalSource::open(&root).unwrap());
+        let snapshot = device("1.0.0");
+        let defaults = InstallOptions::default();
+        let force = InstallOptions {
+            force: true,
+            ..Default::default()
+        };
+        let check = |options| {
+            CheckSource::Local(local.clone()).check(local.root_spec(), &snapshot, options)
+        };
+        let receipt = check(&defaults).await.unwrap();
+        assert!(receipt.already_installed && receipt.dependencies.is_empty());
+        assert!(check(&force)
+            .await
+            .err()
+            .unwrap()
+            .contains("找不到满足依赖范围"));
+        std::fs::remove_file(root.join("tool")).unwrap();
+        assert!(check(&defaults).await.is_err());
+    }
 }

@@ -2,13 +2,13 @@ use super::{
     apply::{self, ApplyApproval, Install, InstallItem},
     ownership::Record,
     transaction::Failure,
-    InstallPhase,
+    CheckSource, InstallPhase,
 };
 use crate::approval::Approval;
 use crate::commands::device_config::selected_endpoint;
 use crate::commands::{
-    device, device_config, download, metadata::Spec, preflight, ConfiguredRepositories,
-    InstallOptions, InstalledPackage, PackageTarget,
+    device, device_config, download, metadata::Spec, ConfiguredRepositories, InstallOptions,
+    InstalledPackage, PackageTarget,
 };
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -206,27 +206,14 @@ pub(super) async fn install_core(
     let _ =
         device_config::remember_profile(&device.alias, &snapshot.platform, &snapshot.arch).await;
     phase(InstallPhase::Dependencies);
-    if !(options.force || options.reinstall_same_version)
-        && snapshot.installed.iter().any(|p| p.spec() == target)
+    let source = local
+        .clone()
+        .map_or(CheckSource::Mirror(repo), CheckSource::Local);
+    if source
+        .skip_installed(target, &snapshot, options)
+        .await
+        .map_err(Failure::Rejected)?
     {
-        if let Some(local) = local.clone() {
-            let snapshot = snapshot.clone();
-            tokio::task::spawn_blocking(move || local.check_root(&snapshot))
-                .await
-                .map_err(|_| Failure::Rejected("检查本地制品任务中断".into()))?
-                .map_err(Failure::Rejected)?;
-        } else {
-            let spec = Spec::parse(target).map_err(Failure::Rejected)?;
-            let release = spec
-                .release_for_device(repo, &snapshot)
-                .await
-                .map_err(Failure::Rejected)?;
-            preflight::choose_online_release(
-                spec.exact(&release).map_err(Failure::Rejected)?,
-                &snapshot,
-            )
-            .map_err(Failure::Rejected)?;
-        }
         return Ok(InstallReceipt::AlreadyInstalled);
     }
     let local_plan = if let Some(local) = local.clone() {

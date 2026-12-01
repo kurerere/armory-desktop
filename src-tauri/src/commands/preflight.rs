@@ -140,7 +140,7 @@ pub(super) async fn plan_with_root(
     resolver::build(repo, &spec, device, &release).await
 }
 
-pub(super) async fn check_dependency_release(
+pub(super) async fn check_release(
     repo: &ConfiguredRepo,
     raw: &str,
     device: &Snapshot,

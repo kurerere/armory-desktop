@@ -171,8 +171,7 @@ impl Choices<'_> {
         let mut skipped = BTreeMap::new();
         for dep in &plan.decision_order {
             if online {
-                let selected =
-                    preflight::check_dependency_release(self.repo, dep, self.snapshot).await?;
+                let selected = preflight::check_release(self.repo, dep, self.snapshot).await?;
                 plan.online_releases.insert(dep.clone(), selected);
             }
             if let Some((old, order)) = other_version(&self.snapshot.installed, dep)? {

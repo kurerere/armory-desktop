@@ -1,9 +1,18 @@
 import { expect, test, vi } from "vitest"
-import { installPackages, uninstallPackage } from "./armory-api"
+import { checkInstall, installPackages, uninstallPackage } from "./armory-api"
 import type { InstallUpdate, UninstallPhase } from "./types"
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke, isTauri: () => true, Channel: class {} }))
+
+test("sends preflight policy and release overrides in the native options object", async () => {
+  const options = { force: false, reinstallSameVersion: true, platform: "Linux", arch: "aarch64" }
+  invoke.mockResolvedValueOnce([])
+  await checkInstall([], ["board"], "/fixture/root", options)
+  expect(invoke).toHaveBeenLastCalledWith("check_install", {
+    packages: [], devices: ["board"], fromLocal: "/fixture/root", options,
+  })
+})
 
 test("isolates overlapping install batches, ignores old events and closes the channel on return", async () => {
   const target = { repoAlias: "public", repoUrl: "https://example.test", spec: "@n/pkg@1" }

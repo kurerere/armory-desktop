@@ -187,7 +187,7 @@ describe("Armory Desktop", () => {
     }
   })
 
-  test("checks only on request, discards obsolete device results and never starts installation", async () => {
+  test.each(["device", "force"])("discards in-flight preflight after a %s change without starting installation", async (change) => {
     const user = userEvent.setup()
     const check = vi.spyOn(armoryApi, "checkInstall")
     const install = vi.spyOn(armoryApi, "installPackages")
@@ -202,10 +202,13 @@ describe("Armory Desktop", () => {
     await user.click(dialog.getByRole("button", { name: "检查安装" }))
     const result = { repoAlias: "default", repoUrl: "https://armory.acoinfo.com", package: "@sylixos/vsoa-core@1.4.2", device: "sylix-demo-01",
       status: "ready" as const, platform: "SylixOS", arch: "arm64-generic", alreadyInstalled: false, dependencies: ["@ns/lib@1"] }
-    await user.click(board)
+    await user.click(dialog.getByText("安装选项"))
+    const toggle = change === "device" ? board : dialog.getByRole("checkbox", { name: "强制安装" })
+    await user.click(toggle)
     finish([result])
-    await user.click(board)
+    await waitFor(() => expect(dialog.getByRole("button", { name: "检查安装" }).textContent).toBe("检查安装"))
     expect(dialog.queryByText(/预检通过/)).toBeNull()
+    await user.click(toggle)
     check.mockResolvedValueOnce([result])
     await user.click(dialog.getByRole("button", { name: "检查安装" }))
     expect(await dialog.findByText("预检通过 · SylixOS / arm64-generic")).toBeTruthy()
@@ -266,10 +269,30 @@ describe("Armory Desktop", () => {
     await user.click(dialog.getByRole("button", { name: "检查安装" }))
     expect(await dialog.findByText(/已装同版，将跳过/)).toBeTruthy()
 
+    await user.click(dialog.getByText("安装选项"))
+    const force = dialog.getByRole("checkbox", { name: "强制安装" })
+    const checkButton = dialog.getByRole("button", { name: "检查安装" })
+    await user.click(force)
+    expect(dialog.queryByLabelText("安装预检结果")).toBeNull()
+    await user.click(checkButton)
+    expect(check.mock.lastCall?.[3]).toMatchObject({ force: true, reinstallSameVersion: false })
+    expect(await dialog.findByText(/已装同版，将覆盖/)).toBeTruthy()
+    await user.click(force)
+    expect(dialog.queryByLabelText("安装预检结果")).toBeNull()
+    await user.click(checkButton)
+    expect(await dialog.findByText(/已装同版，将跳过/)).toBeTruthy()
+    await user.click(dialog.getByRole("checkbox", { name: "自动确认本批次升级" }))
+    expect(dialog.getByText(/已装同版，将跳过/)).toBeTruthy()
     overwrite.focus()
     await user.keyboard(" ")
+    expect(dialog.queryByLabelText("安装预检结果")).toBeNull()
+    await user.click(checkButton)
+    expect(check.mock.lastCall?.[3]).toMatchObject({ force: false, reinstallSameVersion: true })
+    expect(await dialog.findByText(/已装同版，将覆盖/)).toBeTruthy()
+    await user.click(force)
     expect(dialog.getByText(/已装同版，将覆盖/)).toBeTruthy()
-    expect(check).toHaveBeenCalledTimes(1)
+    await user.click(force)
+    expect(check).toHaveBeenCalledTimes(4)
     const refused = await agent.act({ steps: [{ ref: title, action: "press", args: ["开始安装 (1)"] }] })
     expect(refused.error?.message).toMatch(/person/i)
     expect(install).not.toHaveBeenCalled()
@@ -1511,6 +1534,35 @@ describe("Armory Desktop", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("true")
     expect(other.getAttribute("aria-expanded")).toBe("false")
     expect(inventory.mock.calls.map(([alias]) => alias)).toEqual(["sylix-demo-01", "sylix-demo-01"])
+  })
+
+  test("keeps the device page and inventory expanded after a verified package upgrade", async () => {
+    const user = userEvent.setup()
+    const device = "sylix-demo-01"
+    const pkg = { namespace: "qa", name: "tool", version: "1.0.0", description: "Tool" }
+    const updated = { ...pkg, version: "2.0.0" }
+    vi.spyOn(armoryApi, "listInstalledPackages").mockResolvedValueOnce([pkg]).mockResolvedValue([updated])
+    vi.spyOn(armoryApi, "latestInstallableVersion").mockResolvedValue(updated.version)
+    vi.spyOn(armoryApi, "isTauriRuntime").mockReturnValue(true)
+    const install = vi.spyOn(armoryApi, "installPackages").mockImplementation(async ({ packages: [target] }) => ({
+      batchId: "upgrade", total: 1, succeeded: 1, alreadyInstalled: 0, cancelled: 0, unconfirmed: 0, simulated: 0, failed: 0,
+      results: [{ repoAlias: target.repoAlias, repoUrl: target.repoUrl, package: target.spec, device,
+        status: "succeeded", alreadyInstalled: false, message: "" }],
+    }))
+    render(() => <App />)
+    const nav = screen.getByRole("button", { name: "设备配置" })
+    await user.click(nav)
+    const toggle = await screen.findByRole("button", { name: `${device} 已安装软件包` })
+    await user.click(toggle)
+    const board = within(screen.getByRole("region", { name: `设备 ${device}` }))
+    await user.click(await board.findByRole("button", { name: "升级 @qa/tool@1.0.0 至 v2.0.0" }))
+    const dialog = within(await screen.findByRole("alertdialog", { name: "升级软件包" }))
+    await user.click(dialog.getByRole("button", { name: "开始升级" }))
+    await board.findByRole("img", { name: "@qa/tool@2.0.0 已是最新版" })
+    expect(board.getByText("已核实设备版本 v2.0.0")).toBeTruthy()
+    expect(install).toHaveBeenCalledTimes(1)
+    expect(nav.getAttribute("aria-current")).toBe("page")
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
   })
 
   test("pins an update source to one device without rereading its inventory or changing the default", async () => {

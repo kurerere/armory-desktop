@@ -1,6 +1,7 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core"
 import type {
   AccountStatus,
+  BatchInstallOptions,
   BatchInstallRequest,
   BatchInstallSummary,
   DesktopSettings,
@@ -991,7 +992,10 @@ export async function downloadPackage(target: PackageTarget): Promise<string> {
   return invoke<string>("download_package", { target })
 }
 
-export async function checkInstall(packages: readonly PackageTarget[], devices: string[], fromLocal?: string, options?: { platform?: string; arch?: string }): Promise<InstallCheck[]> {
+export async function checkInstall(
+  packages: readonly PackageTarget[], devices: string[], fromLocal?: string,
+  options?: Partial<Pick<BatchInstallOptions, "platform" | "arch" | "force" | "reinstallSameVersion">>,
+): Promise<InstallCheck[]> {
   if (isTauriRuntime()) return invoke<InstallCheck[]>("check_install", { packages, devices, ...(fromLocal ? { fromLocal } : {}), ...(options ? { options } : {}) })
   if (fromLocal) throw new Error("请在桌面端检查本地制品")
   return devices.flatMap((device) => packages.map((p) => ({

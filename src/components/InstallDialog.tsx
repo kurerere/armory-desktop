@@ -148,10 +148,12 @@ export function InstallDialog(props: InstallDialogProps) {
     return source ? source === "local" ? [] : [{ ...source, spec: sourceText().trim() }] : targetPackages()
   }
   const localPath = () => props.source === "local" ? sourceText().trim() : undefined
-  const releaseOverride = () => {
-    const os = platform().trim(), architecture = arch().trim()
-    return os || architecture ? { ...(os ? { platform: os } : {}), ...(architecture ? { arch: architecture } : {}) } : undefined
-  }
+  const planOptions = () => ({
+    force: force(),
+    reinstallSameVersion: reinstallSameVersion(),
+    ...(platform().trim() ? { platform: platform().trim() } : {}),
+    ...(arch().trim() ? { arch: arch().trim() } : {}),
+  })
   const canExecute = createMemo(
     () =>
       sourceCount() > 0 &&
@@ -189,11 +191,7 @@ export function InstallDialog(props: InstallDialogProps) {
     setErrorMessage("")
     setChecks([])
     try {
-      const path = localPath()
-      const override = releaseOverride()
-      const rows = path || override
-        ? await checkInstall(requestTargets(), selectedDevices(), path, override)
-        : await checkInstall(requestTargets(), selectedDevices())
+      const rows = await checkInstall(requestTargets(), selectedDevices(), localPath(), planOptions())
       if (seq === checkSequence) setChecks(rows)
     } catch (err) {
       if (seq === checkSequence) setErrorMessage(String(err))
@@ -216,12 +214,10 @@ export function InstallDialog(props: InstallDialogProps) {
           devices: selectedTargets(),
           options: {
             dryRun: false,
-            reinstallSameVersion: reinstallSameVersion(),
+            ...planOptions(),
             forceUpgrade: forceUpgrade(),
-            ...(force() ? { force: true } : {}),
             ...(ignoreScripts() ? { ignoreScripts: true } : {}),
             ...(skipUnpack() ? { skipUnpack: true } : {}),
-            ...releaseOverride(),
             simulate: !isTauriRuntime(),
           },
         },
@@ -366,7 +362,10 @@ export function InstallDialog(props: InstallDialogProps) {
                     <FieldLabel class="inline-flex min-h-9 cursor-pointer items-center gap-2 whitespace-nowrap has-disabled:cursor-not-allowed">
                       <Checkbox
                         checked={reinstallSameVersion()}
-                        onCheckedChange={(checked) => setReinstallSameVersion(checked === true)}
+                        onCheckedChange={(checked) => {
+                          setReinstallSameVersion(checked === true)
+                          if (!force()) invalidateCheck()
+                        }}
                       >
                         <CheckboxIndicator />
                       </Checkbox>
@@ -398,7 +397,10 @@ export function InstallDialog(props: InstallDialogProps) {
                   <summary class="cursor-pointer">安装选项</summary>
                   <div class="flex flex-wrap gap-x-4">
                     <FieldLabel class="inline-flex min-h-11 cursor-pointer items-center gap-2">
-                      <Checkbox checked={force()} onCheckedChange={(value) => setForce(value === true)} data-agent-confirm="强制安装并自动确认文件覆盖"><CheckboxIndicator /></Checkbox>
+                      <Checkbox checked={force()} onCheckedChange={(value) => {
+                        setForce(value === true)
+                        if (!reinstallSameVersion()) invalidateCheck()
+                      }} data-agent-confirm="强制安装并自动确认文件覆盖"><CheckboxIndicator /></Checkbox>
                       <span>强制安装</span>
                     </FieldLabel>
                     <FieldLabel class="inline-flex min-h-11 cursor-pointer items-center gap-2">
@@ -461,7 +463,7 @@ export function InstallDialog(props: InstallDialogProps) {
                   <span class="mono break-all text-[12px]">{row.repoAlias} · {row.package} → {row.device}</span>
                   <span class="text-[12px]">{row.status === "ready"
                     ? `${row.alreadyInstalled
-                      ? reinstallSameVersion()
+                      ? (force() || reinstallSameVersion())
                         ? "已装同版，将覆盖"
                         : row.dependencies.length > 0 ? "已装同版，但缺少依赖" : "已装同版，将跳过"
                       : "预检通过"} · ${row.platform} / ${row.arch}`
