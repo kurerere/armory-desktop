@@ -667,8 +667,9 @@ dialog::backdrop,
 .catalog-body {
   display: flex;
   flex: 1;
-  align-items: center;
-  gap: 24px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
   min-inline-size: 0;
   align-self: stretch;
   padding-inline: 18px 12px;
@@ -676,9 +677,8 @@ dialog::backdrop,
 
 .catalog-summary {
   display: grid;
-  flex: 1;
   min-inline-size: 0;
-  gap: 6px;
+  gap: 4px;
 }
 
 label.catalog-body {
@@ -715,11 +715,10 @@ label.catalog-body:hover {
 }
 
 .catalog-metadata {
-  display: grid;
-  justify-items: end;
-  gap: 6px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
   min-inline-size: 0;
-  max-inline-size: 32%;
   color: var(--ctl-fg);
   font-size: 12px;
 }
@@ -731,6 +730,11 @@ label.catalog-body:hover {
   gap: 6px;
   min-inline-size: 0;
   max-inline-size: 100%;
+}
+
+.catalog-byline {
+  flex-shrink: 0;
+  max-inline-size: 65%;
 }
 
 .catalog-date {
@@ -764,28 +768,7 @@ label.catalog-body:hover {
 
 @container (width < 640px) {
   .catalog-body {
-    flex-direction: column;
-    align-items: stretch;
-    justify-content: center;
-    gap: 8px;
     padding-inline: 14px 4px;
-  }
-
-  .catalog-summary {
-    flex: none;
-    gap: 4px;
-  }
-
-  .catalog-metadata {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    max-inline-size: none;
-  }
-
-  .catalog-byline {
-    flex-shrink: 0;
-    max-inline-size: 65%;
   }
 }
 
