@@ -3,6 +3,7 @@ import { useOperationApproval } from "./components/OperationApprovalDialog"
 import { InstallDialog } from "./components/InstallDialog"
 import { CheckIcon, ClearIcon, CrossIcon } from "./components/Icons"
 import { Sidebar } from "./components/Sidebar"
+import { WindowTitlebar } from "./components/WindowTitlebar"
 import { createAppUpdater } from "./lib/app-updater"
 import {
   checkPackageInstallability,
@@ -423,6 +424,7 @@ export function App() {
 
   return (
     <div class="app-shell">
+      <WindowTitlebar onError={(message) => pushNotice("error", message)} />
       <Sidebar
         activeSection={activeSection()}
         onSelectSection={handleSelectSection}

@@ -335,10 +335,68 @@ dialog::backdrop,
   position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: 46px minmax(0, 1fr);
   height: 100%;
   overflow: hidden;
   background: var(--bg);
   color: var(--fg);
+}
+
+.window-titlebar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+}
+
+.window-drag-region {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  padding-inline-start: 14px;
+}
+
+.window-logo {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  pointer-events: none;
+}
+
+.window-controls {
+  display: flex;
+}
+
+.window-control {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg-secondary);
+  box-shadow: none;
+}
+
+.window-control:hover:not(:disabled) {
+  background: var(--pill-hover);
+  color: var(--fg);
+}
+
+.window-close:hover:not(:disabled) {
+  background: #C42B1C;
+  color: #FFF;
+}
+
+.window-control:focus-visible {
+  outline-offset: -3px;
+}
+
+.window-control:disabled {
+  color: var(--faint);
 }
 
 .app-sidebar {
