@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%235B6AD0' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M10 2.5L16.5 6.25V13.75L10 17.5L3.5 13.75V6.25L10 2.5Z'/%3E%3Cpath d='M10 10L16.5 6.25M10 10L3.5 6.25M10 10V17.5'/%3E%3C/svg%3E"
+    />
+    <script>
+      try {
+        var s = localStorage.getItem("armory-color-scheme");
+        var m = document.querySelector('meta[name="color-scheme"]');
+        if (m) m.content = s === "light" || s === "dark" ? s : "light dark";
+      } catch {}
+    </script>
+    <title>Armory Desktop</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

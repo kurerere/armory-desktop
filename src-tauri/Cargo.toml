@@ -1,0 +1,38 @@
+[package]
+name = "armory-desktop"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "armory_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-process = "2.4.0"
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+base64 = "0.21"
+percent-encoding = "2"
+indexmap = { version = "2", features = ["serde"] }
+tokio = { version = "1", features = ["macros", "sync", "time", "fs", "io-util", "net"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls", "charset", "http2", "system-proxy"] }
+semver = "1"
+node-semver = "2"
+sha2 = "0.10"
+fs2 = "0.4"
+flate2 = "1"
+ssh2 = "0.9"
+suppaftp = { version = "6.0.7", default-features = false }
+tar = { version = "0.4.46", default-features = false }
+zip = { version = "9.4.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+tempfile = "3"
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+ssh2 = { version = "0.9", features = ["openssl-on-win32", "vendored-openssl"] }

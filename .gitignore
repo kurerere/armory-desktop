@@ -1,0 +1,13 @@
+node_modules
+dist
+dist-ssr
+src-tauri/target
+/src-tauri/binaries/
+.DS_Store
+*.local
+.playwright-mcp/
+.claude/
+.codegraph/
+/.local-reference/
+/.parity/
+/refs/
