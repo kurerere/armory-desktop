@@ -713,7 +713,6 @@ pub(crate) async fn download_package(
     app: tauri::AppHandle,
     state: tauri::State<'_, DesktopState>,
     target: PackageTarget,
-    on_approval: Channel<ApprovalEvent>,
 ) -> Result<PathBuf, String> {
     let target = target.normalized()?;
     let downloads = match app.path().download_dir() {
@@ -722,8 +721,7 @@ pub(crate) async fn download_package(
     };
     let repo = mirror_snapshot(&state, &target.repo_alias, &target.repo_url).await?;
     let cache = download::configured_cache().await?;
-    let approval = Approval::new(Arc::clone(&state.approvals), on_approval);
-    download::materialize(repo, &target.spec, &downloads, cache, Some(approval)).await
+    download::materialize(repo, &target.spec, &downloads, cache).await
 }
 
 #[tauri::command]
@@ -731,16 +729,13 @@ pub(crate) fn answer_operation_approval(
     state: tauri::State<'_, DesktopState>,
     id: String,
     allow: bool,
-    remember: Option<bool>,
     choice_index: Option<usize>,
 ) {
     if let Ok(id) = id.parse() {
         if let (true, Some(index)) = (allow, choice_index) {
             state.approvals.choose(id, index);
         } else {
-            state
-                .approvals
-                .answer(id, allow, remember.unwrap_or_default());
+            state.approvals.answer(id, allow);
         }
     }
 }
@@ -938,13 +933,6 @@ pub async fn get_settings(state: tauri::State<'_, DesktopState>) -> Result<Value
 }
 
 #[tauri::command]
-pub(crate) async fn revoke_http_redirect_grant(
-    grant: crate::config::HttpRedirectGrant,
-) -> Result<Value, String> {
-    crate::config::revoke_http_redirect_grant_at(&crate::config::config_path()?, &grant).await
-}
-
-#[tauri::command]
 pub async fn set_settings(
     state: tauri::State<'_, DesktopState>,
     pairs: Vec<(String, String)>,
@@ -1073,7 +1061,7 @@ mod tests {
         let config = serde_json::json!({"repo_use":"team","lang":"en","repo":{"team":{"token":"private"}},"remote":{"board":"secret"},"other":"private"});
         assert_eq!(
             crate::config::public_settings(&config).unwrap(),
-            serde_json::json!({"config":{"repo_use":"team","lang":"en","httpRedirectGrants":[]}})
+            serde_json::json!({"config":{"repo_use":"team","lang":"en"}})
         );
         assert!(
             !crate::config::public_settings(&Value::String("private".into()))

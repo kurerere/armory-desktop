@@ -12,7 +12,7 @@ import { answerOperationApproval } from "../lib/armory-api"
 import type { OperationApprovalEvent } from "../lib/types"
 
 type Request = Exclude<OperationApprovalEvent, { kind: "closed" }>
-type Answer = (id: string, allow: boolean, remember?: true, choiceIndex?: number) => void
+type Answer = (id: string, allow: boolean, choiceIndex?: number) => void
 
 export function useOperationApproval(onError: (message: string) => void) {
   const [requests, setRequests] = createSignal<Request[]>([])
@@ -23,12 +23,12 @@ export function useOperationApproval(onError: (message: string) => void) {
       : [...pending, event])
   }
 
-  const answer: Answer = (id, allow, remember, choiceIndex) => {
+  const answer: Answer = (id, allow, choiceIndex) => {
     if (requests()[0]?.id !== id) return
     onEvent({ kind: "closed", id })
     const reply = choiceIndex === undefined
-      ? remember ? answerOperationApproval(id, allow, remember) : answerOperationApproval(id, allow)
-      : answerOperationApproval(id, allow, undefined, choiceIndex)
+      ? answerOperationApproval(id, allow)
+      : answerOperationApproval(id, allow, choiceIndex)
     void reply.catch((reason) => {
       onError(reason instanceof Error ? reason.message : String(reason))
     })
@@ -45,12 +45,6 @@ export function useOperationApproval(onError: (message: string) => void) {
 }
 
 function actionCopy(request: Request) {
-  if (request.kind === "redirect") return {
-    title: "允许明文 HTTP 取件？",
-    cancel: "取消取件",
-    confirm: "仅允许本次",
-    agent: `仅允许本次从 ${request.destination} 明文取件`,
-  }
   if (request.kind === "bootstrapTool") return {
     title: `安装 SylixOS 工具 ${request.command}？`,
     cancel: "取消操作",
@@ -101,7 +95,6 @@ function actionCopy(request: Request) {
 
 function OperationApprovalDialog(props: { request: Request; answer: Answer }) {
   const request = props.request
-  const redirect = request.kind === "redirect"
   const copy = actionCopy(request)
   return (
     <AlertDialog open onOpenChange={(next, details) => {
@@ -110,9 +103,8 @@ function OperationApprovalDialog(props: { request: Request; answer: Answer }) {
         const result = details.returnValue
         const index = request.architectures.findIndex((_, idx) => result === `arch:${idx}`)
         if (index === -1) props.answer(request.id, false)
-        else props.answer(request.id, true, undefined, index)
-      } else if (redirect && details.returnValue === "remember") props.answer(request.id, true, true)
-      else props.answer(request.id, details.returnValue === "confirm")
+        else props.answer(request.id, true, index)
+      } else props.answer(request.id, details.returnValue === "confirm")
     }}>
       <AlertDialogBackdrop />
       <AlertDialogContent class="modal-panel" initialFocus="[data-approval-cancel]">
@@ -122,16 +114,7 @@ function OperationApprovalDialog(props: { request: Request; answer: Answer }) {
           </AlertDialogTitle>
         </div>
         <div class="modal-body">
-          {request.kind === "redirect" ? (
-            <AlertDialogDescription class="flex flex-col gap-1.5 text-[13px] text-[var(--fg-secondary)]">
-              <span class="break-all text-[var(--fg)]">
-                {request.package}{request.device ? ` · ${request.device}` : ""}
-              </span>
-              <span>镜像：<span class="mono break-all">{request.mirror}</span></span>
-              <span>取件服务器：<span class="mono break-all">{request.destination}</span></span>
-              <span>连接未加密，不会转发镜像登录凭据。</span>
-            </AlertDialogDescription>
-          ) : request.kind === "bootstrapTool" ? (
+          {request.kind === "bootstrapTool" ? (
             <AlertDialogDescription class="break-all text-[13px] text-[var(--fg)]">
               {request.package} · {request.device}
             </AlertDialogDescription>
@@ -220,16 +203,8 @@ function OperationApprovalDialog(props: { request: Request; answer: Answer }) {
         </div>
         <div class="modal-footer approval-footer">
           <AlertDialogClose class="ghost-btn" value="cancel" data-approval-cancel>{copy.cancel}</AlertDialogClose>
-          <Show when={request.kind === "redirect" && request}>
-            {(item) => (
-              <AlertDialogClose class="ghost-btn" value="remember"
-                data-agent-confirm={`记住从镜像 ${item().mirror} 到 ${item().destination} 的明文取件授权`}>
-                允许并记住
-              </AlertDialogClose>
-            )}
-          </Show>
           <Show when={copy.confirm}>
-            <AlertDialogClose class={redirect || request.kind === "bootstrapTool" ? "primary-btn" : "danger-btn"}
+            <AlertDialogClose class={request.kind === "bootstrapTool" ? "primary-btn" : "danger-btn"}
               value="confirm" data-agent-confirm={copy.agent}>
               {copy.confirm}
             </AlertDialogClose>

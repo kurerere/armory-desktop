@@ -5,7 +5,6 @@ import type {
   BatchInstallSummary,
   DesktopSettings,
   DesktopSettingsPatch,
-  HttpRedirectGrant,
   OperationApprovalEvent,
   OperationApprovalHandler,
   InstallCheck,
@@ -36,7 +35,7 @@ interface FallbackState {
   accountsByRepo: Record<string, AccountStatus>
   remotes: RemoteDevice[]
   installedByDevice?: Record<string, InstalledPackage[]>
-  config: Omit<DesktopSettings, "httpRedirectGrants">
+  config: DesktopSettings
 }
 
 const DEFAULT_REPOS: RepoEntry[] = [
@@ -954,10 +953,9 @@ export async function uninstallPackageSelection(
   return { completed }
 }
 
-export function answerOperationApproval(id: string, allow: boolean, remember?: true, choiceIndex?: number): Promise<void> {
+export function answerOperationApproval(id: string, allow: boolean, choiceIndex?: number): Promise<void> {
   return invoke<void>("answer_operation_approval", {
     id, allow,
-    ...(allow && remember ? { remember } : {}),
     ...(allow && choiceIndex !== undefined ? { choiceIndex } : {}),
   })
 }
@@ -988,9 +986,9 @@ async function withOperationApproval<T>(
   }
 }
 
-export async function downloadPackage(target: PackageTarget, onApproval: OperationApprovalHandler): Promise<string> {
+export async function downloadPackage(target: PackageTarget): Promise<string> {
   if (!isTauriRuntime()) throw new Error("请在桌面端下载制品")
-  return withOperationApproval(onApproval, (channel) => invoke<string>("download_package", { target, onApproval: channel }))
+  return invoke<string>("download_package", { target })
 }
 
 export async function checkInstall(packages: readonly PackageTarget[], devices: string[], fromLocal?: string, options?: { platform?: string; arch?: string }): Promise<InstallCheck[]> {
@@ -1119,7 +1117,7 @@ function summarizeResults(
 }
 
 interface NativeSettings {
-  config?: Record<string, unknown> & { httpRedirectGrants?: HttpRedirectGrant[] }
+  config?: Record<string, unknown>
 }
 
 function desktopSettings(raw: NativeSettings): DesktopSettings {
@@ -1130,19 +1128,13 @@ function desktopSettings(raw: NativeSettings): DesktopSettings {
     localRepoCachePath: String(cfg.localRepoCachePath ?? "~/.armory/repository"),
     lang: cfg.lang === "en" ? "en" : "zh",
     configPath: "~/.armory/config.json",
-    httpRedirectGrants: cfg.httpRedirectGrants ?? [],
   }
 }
 
 export async function getSettings(): Promise<DesktopSettings> {
   return isTauriRuntime()
     ? desktopSettings(await invoke<NativeSettings>("get_settings"))
-    : { ...loadFallbackState().config, httpRedirectGrants: [] }
-}
-
-export async function revokeHttpRedirectGrant(grant: HttpRedirectGrant): Promise<DesktopSettings> {
-  if (!isTauriRuntime()) throw new Error("浏览器预览不提供 HTTP 取件授权")
-  return desktopSettings(await invoke<NativeSettings>("revoke_http_redirect_grant", { grant }))
+    : { ...loadFallbackState().config }
 }
 
 export async function saveSettings(
@@ -1165,5 +1157,5 @@ export async function saveSettings(
     ...patch,
   }
   saveFallbackState(state)
-  return { ...state.config, httpRedirectGrants: [] }
+  return { ...state.config }
 }

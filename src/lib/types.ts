@@ -51,7 +51,6 @@ export interface PackageTarget {
 }
 
 export type OperationApprovalEvent =
-  | { kind: "redirect"; id: string; mirror: string; destination: string; package: string; device: string | null }
   | {
       kind: "recordMismatch"
       id: string
@@ -246,18 +245,12 @@ export interface BatchInstallSummary {
   results: InstallTaskResult[]
 }
 
-export interface HttpRedirectGrant {
-  mirror: string
-  destination: string
-}
-
 export interface DesktopSettings {
   repoUse: string
   remoteUse: string
   localRepoCachePath: string
   lang: ArmoryLang
   configPath: string
-  httpRedirectGrants: HttpRedirectGrant[]
 }
 
 export interface DesktopSettingsPatch {

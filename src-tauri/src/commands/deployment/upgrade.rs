@@ -289,7 +289,7 @@ mod tests {
                     let mut log = observed.lock().unwrap();
                     let answer = answers[log.len()];
                     log.push(event);
-                    pending.answer(id, answer, false);
+                    pending.answer(id, answer);
                 }
                 Ok(())
             }

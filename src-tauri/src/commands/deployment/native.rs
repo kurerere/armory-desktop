@@ -275,7 +275,6 @@ pub(super) async fn install_core(
             .remove(&raw)
             .ok_or_else(|| Failure::Rejected("安装计划缺少精确依赖记录".into()))?;
         phase(InstallPhase::Download);
-        let request = approval.for_package(&raw, Some(&device.alias));
         let payload_options = download::payload::InstallPayloadOptions {
             skip_unpack: options.skip_unpack,
             ignore_scripts: options.ignore_scripts,
@@ -291,14 +290,7 @@ pub(super) async fn install_core(
                 .online_releases
                 .remove(&raw)
                 .ok_or_else(|| Failure::Rejected("安装计划缺少发布平台和架构".into()))?;
-            download::payload::prepare_for_install(
-                repo,
-                &raw,
-                &selected,
-                Some(request),
-                payload_options,
-            )
-            .await
+            download::payload::prepare_for_install(repo, &raw, &selected, payload_options).await
         }
         .map_err(Failure::Rejected)?;
         phase(InstallPhase::Collect);

@@ -1,8 +1,6 @@
-use crate::config::{self, HttpRedirectGrant};
 use serde::Serialize;
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -11,13 +9,11 @@ use std::{
 };
 use tauri::ipc::Channel;
 use tokio::sync::oneshot;
-use url::Url;
 
 #[derive(Clone, Copy)]
 enum Decision {
     Deny,
     Allow,
-    Remember,
     Choose(usize),
 }
 
@@ -38,12 +34,12 @@ impl Default for PendingApprovals {
 }
 
 impl PendingApprovals {
-    pub(crate) fn answer(&self, id: u64, allow: bool, remember: bool) {
+    pub(crate) fn answer(&self, id: u64, allow: bool) {
         if let Some(answer) = self.remove(id) {
-            let _ = answer.send(match (allow, remember) {
-                (false, _) => Decision::Deny,
-                (true, false) => Decision::Allow,
-                (true, true) => Decision::Remember,
+            let _ = answer.send(if allow {
+                Decision::Allow
+            } else {
+                Decision::Deny
             });
         }
     }
@@ -62,13 +58,6 @@ impl PendingApprovals {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum ApprovalEvent {
-    Redirect {
-        id: String,
-        mirror: String,
-        destination: String,
-        package: String,
-        device: Option<String>,
-    },
     Upgrade {
         id: String,
         device: String,
@@ -134,41 +123,11 @@ pub(crate) struct RecordMismatchNotice {
 pub(crate) struct Approval {
     pending: Arc<PendingApprovals>,
     events: Channel<ApprovalEvent>,
-    config_path: Result<PathBuf, String>,
 }
 
 impl Approval {
     pub(crate) fn new(pending: Arc<PendingApprovals>, events: Channel<ApprovalEvent>) -> Self {
-        Self {
-            pending,
-            events,
-            config_path: config::config_path(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_config(
-        pending: Arc<PendingApprovals>,
-        events: Channel<ApprovalEvent>,
-        path: &std::path::Path,
-    ) -> Self {
-        Self {
-            pending,
-            events,
-            config_path: Ok(path.to_owned()),
-        }
-    }
-
-    pub(crate) fn for_package<'a>(
-        &'a self,
-        package: &'a str,
-        device: Option<&'a str>,
-    ) -> Request<'a> {
-        Request {
-            approval: self,
-            package,
-            device,
-        }
+        Self { pending, events }
     }
 
     pub(crate) async fn confirm_overwrite(
@@ -177,7 +136,7 @@ impl Approval {
         package: String,
         paths: Vec<String>,
     ) -> Result<(), String> {
-        self.request("覆盖设备文件", None, |id| ApprovalEvent::Overwrite {
+        self.request("覆盖设备文件", |id| ApprovalEvent::Overwrite {
             id,
             device,
             package,
@@ -192,7 +151,7 @@ impl Approval {
         package: String,
         records: Vec<RecordMismatchNotice>,
     ) -> Result<(), String> {
-        self.request("含不一致安装记录的安装", None, |id| {
+        self.request("含不一致安装记录的安装", |id| {
             ApprovalEvent::RecordMismatch {
                 id,
                 device,
@@ -206,24 +165,13 @@ impl Approval {
     async fn request(
         &self,
         action: &str,
-        grant: Option<&HttpRedirectGrant>,
         event: impl FnOnce(String) -> ApprovalEvent,
     ) -> Result<(), String> {
         let _turn = self.pending.queue.lock().await;
-        if let (Some(grant), Ok(path)) = (grant, &self.config_path) {
-            if config::has_http_redirect_grant_at(path, grant).await == Ok(true) {
-                return Ok(());
-            }
-        }
-        let decision = self.ask_locked(action, event).await?;
-        match (decision, grant) {
-            (Decision::Remember, Some(grant)) => {
-                let path = self.config_path.as_ref().map_err(Clone::clone)?;
-                config::remember_http_redirect_grant_at(path, grant).await
-            }
-            (Decision::Allow | Decision::Remember, _) => Ok(()),
-            (Decision::Deny, _) => Err(format!("已取消{action}")),
-            (Decision::Choose(_), _) => Err("该确认不接受选项".into()),
+        match self.ask_locked(action, event).await? {
+            Decision::Allow => Ok(()),
+            Decision::Deny => Err(format!("已取消{action}")),
+            Decision::Choose(_) => Err("该确认不接受选项".into()),
         }
     }
 
@@ -376,28 +324,6 @@ impl Approval {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Request<'a> {
-    approval: &'a Approval,
-    package: &'a str,
-    device: Option<&'a str>,
-}
-
-impl Request<'_> {
-    pub(crate) async fn confirm(self, mirror: &str, destination: &Url) -> Result<(), String> {
-        let grant = HttpRedirectGrant::for_redirect(mirror, destination)?;
-        self.approval
-            .request(" HTTP 取件", Some(&grant), |id| ApprovalEvent::Redirect {
-                id,
-                mirror: grant.mirror().into(),
-                destination: grant.destination().into(),
-                package: self.package.into(),
-                device: self.device.map(str::to_owned),
-            })
-            .await
-    }
-}
-
 struct Prompt<'a> {
     approval: &'a Approval,
     id: u64,
@@ -444,9 +370,7 @@ mod tests {
                 Ok(())
             })
         };
-        let home = tempfile::tempdir().unwrap();
-        let config = config::config_file_path(home.path());
-        let approval = Approval::with_config(Arc::clone(&pending), events, &config);
+        let approval = Approval::new(Arc::clone(&pending), events);
         let first = tokio::spawn({
             let approval = approval.clone();
             async move {
@@ -467,13 +391,12 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert_eq!(shown.lock().expect("shown events").len(), 1);
         let first_id = shown.lock().expect("shown events")[0].parse().unwrap();
-        pending.answer(first_id, true, true);
+        pending.answer(first_id, true);
         first.await.unwrap().unwrap();
         wait_for_events(&shown, 2).await;
         let second_id = shown.lock().expect("shown events")[1].parse().unwrap();
-        pending.answer(second_id, true, false);
+        pending.answer(second_id, true);
         second.await.unwrap().unwrap();
-        assert!(!config.exists());
     }
 
     #[tokio::test]
@@ -492,14 +415,12 @@ mod tests {
                             "package": "@qa/target@1.0.0", "paths": ["/lib/shared.so"]
                         })
                     );
-                    pending.answer(id, id == 0, true);
+                    pending.answer(id, id == 0);
                 }
                 Ok(())
             })
         };
-        let home = tempfile::tempdir().unwrap();
-        let path = config::config_file_path(home.path());
-        let approval = Approval::with_config(pending, events, &path);
+        let approval = Approval::new(pending, events);
         let ask = || {
             approval.confirm_overwrite(
                 "board".into(),
@@ -509,7 +430,6 @@ mod tests {
         };
         ask().await.unwrap();
         assert_eq!(ask().await.unwrap_err(), "已取消覆盖设备文件");
-        assert!(!path.exists());
     }
 
     #[test]

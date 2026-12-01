@@ -8,11 +8,8 @@ use std::{
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
-mod http_redirect;
-pub(crate) use http_redirect::{
-    has_http_redirect_grant_at, remember_http_redirect_grant_at, revoke_http_redirect_grant_at,
-    HttpRedirectGrant,
-};
+#[cfg(test)]
+mod legacy_settings;
 
 pub fn home_dir() -> Result<PathBuf, String> {
     if cfg!(windows) {
@@ -229,7 +226,7 @@ pub(crate) async fn change<T>(
 
 pub(crate) fn public_settings(doc: &Value) -> Result<Value, String> {
     let obj = doc.as_object().ok_or("设置格式无效")?;
-    let mut fields: Map<_, _> = obj
+    let fields: Map<_, _> = obj
         .iter()
         .filter(|(k, v)| match k.as_str() {
             "repo_use" | "remote_use" | "lang" | "localRepoCachePath" => v.is_string(),
@@ -238,10 +235,6 @@ pub(crate) fn public_settings(doc: &Value) -> Result<Value, String> {
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    fields.insert(
-        http_redirect::KEY.into(),
-        json!(http_redirect::grants(doc)?),
-    );
     Ok(json!({"config":fields}))
 }
 

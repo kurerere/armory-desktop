@@ -151,7 +151,7 @@ async fn decline_after_missing_flock_does_not_open_ftp_or_fetch_install_metadata
                 assert_eq!(raw["kind"], "bootstrapTool");
                 assert_eq!(raw["package"], "@qa/flock@latest");
                 assert_eq!(raw["command"], "flock");
-                pending.answer(raw["id"].as_str().unwrap().parse().unwrap(), false, false);
+                pending.answer(raw["id"].as_str().unwrap().parse().unwrap(), false);
             }
             Ok(())
         }),
@@ -262,7 +262,7 @@ async fn loopback_bootstrap_installs_missing_flock() {
                     Some("bootstrapTool") => {
                         assert_eq!(raw["package"], "@sylixos-middleware/flock@latest");
                         count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        pending.answer(id, true, false);
+                        pending.answer(id, true);
                     }
                     Some("bootstrapArchitecture") => {
                         assert_eq!(

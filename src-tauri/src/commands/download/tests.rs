@@ -1,12 +1,10 @@
 use super::*;
-use crate::approval::{ApprovalEvent, PendingApprovals};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     io::{Cursor, Write},
     sync::atomic::{AtomicUsize, Ordering},
 };
-use tauri::ipc::Channel;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
@@ -14,27 +12,6 @@ use tokio::{
 
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
-}
-
-fn fixture_approval(
-    config: &Path,
-    choose: impl Fn(&Value) -> (bool, bool) + Send + Sync + 'static,
-) -> Approval {
-    let pending = Arc::new(PendingApprovals::default());
-    let events = {
-        let pending = Arc::clone(&pending);
-        Channel::<ApprovalEvent>::new(move |body| {
-            let event: Value = body.deserialize().unwrap();
-            if event["kind"] == "redirect" {
-                let id = event["id"].as_str().unwrap().parse().unwrap();
-                let (allow, remember) = choose(&event);
-                pending.answer(id, allow, remember);
-                pending.answer(id, !allow, true);
-            }
-            Ok(())
-        })
-    };
-    Approval::with_config(pending, events, config)
 }
 
 fn directory_tar() -> Vec<u8> {
@@ -156,7 +133,6 @@ async fn delivery_contains_only_verified_contents_and_never_keeps_a_failed_job()
         "@qa/kit@1.0.0",
         &downloads,
         Some(cache.clone()),
-        None,
     )
     .await
     .unwrap();
@@ -188,7 +164,7 @@ async fn delivery_contains_only_verified_contents_and_never_keeps_a_failed_job()
     assert_eq!(std::fs::read(cache_entry(0)).unwrap(), b"file");
     assert_eq!(std::fs::read(cache_entry(4)).unwrap(), b"license");
     fail.store(true, Ordering::Relaxed);
-    assert!(materialize(repo, "@qa/kit@1.0.0", &downloads, None, None)
+    assert!(materialize(repo, "@qa/kit@1.0.0", &downloads, None)
         .await
         .unwrap_err()
         .contains("SHA-256"));
@@ -243,7 +219,7 @@ async fn object_storage_receives_only_its_own_ticket() {
         digest: hash(b"file"),
         ticket: "mirror-ticket".into(),
     };
-    let delivered = transfer::verified(&repo, &blob, None, None).await.unwrap();
+    let delivered = transfer::verified(&repo, &blob, None).await.unwrap();
     assert_eq!(std::fs::read(delivered.path()).unwrap(), b"file");
     assert!(original.join().unwrap()[0].contains("armory_token=mirror-only"));
     let req = &observed.join().unwrap()[0];
@@ -280,7 +256,6 @@ async fn install_style_cache_writes_after_download_without_reading_existing_blob
             &repo,
             &blob,
             Some(transfer::Cache::write_only(cache.clone())),
-            None,
         )
         .await
         .unwrap();
@@ -291,87 +266,7 @@ async fn install_style_cache_writes_after_download_without_reading_existing_blob
 }
 
 #[tokio::test]
-async fn another_http_host_is_not_contacted_and_error_does_not_disclose_the_ticket() {
-    use crate::commands::catalog::tests::mirror;
-    let storage = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = storage.local_addr().unwrap().port();
-    let target = format!("http://localhost:{port}");
-    let (url, original) = mirror(vec![format!(
-        "HTTP/1.1 302 Found\r\nLocation: {target}/object?access=private-ticket\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    )]);
-    let repo = ConfiguredRepo {
-        alias: None,
-        url,
-        token: Some("mirror-only".into()),
-        original_token: None,
-    };
-    let blob = layout::Blob {
-        path: "file".into(),
-        kind: layout::Kind::File,
-        name: None,
-        digest: hash(b"file"),
-        ticket: "source-ticket".into(),
-    };
-    let err = transfer::verified(&repo, &blob, None, None)
-        .await
-        .unwrap_err();
-    assert!(err.contains(&repo.url) && err.contains(&target));
-    assert!(!err.contains("ticket") && !err.contains("mirror-only") && !err.contains("/object"));
-    assert!(original.join().unwrap()[0].contains("armory_token=mirror-only"));
-    storage.set_nonblocking(true).unwrap();
-    assert_eq!(
-        storage.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
-}
-
-#[tokio::test]
-async fn denying_a_pending_redirect_never_contacts_the_destination() {
-    use crate::commands::catalog::tests::mirror;
-    let storage = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    storage.set_nonblocking(true).unwrap();
-    let destination = format!("http://localhost:{}", storage.local_addr().unwrap().port());
-    let (url, original) = mirror(vec![format!(
-        "HTTP/1.1 302 Found\r\nLocation: {destination}/object?access=private-ticket\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    )]);
-    let repo = ConfiguredRepo {
-        alias: None,
-        url: url.clone(),
-        token: Some("mirror-only".into()),
-        original_token: None,
-    };
-    let blob = layout::Blob {
-        path: "file".into(),
-        kind: layout::Kind::File,
-        name: None,
-        digest: hash(b"file"),
-        ticket: "source-ticket".into(),
-    };
-    let home = tempfile::tempdir().unwrap();
-    let config = crate::config::config_file_path(home.path());
-    let approval = fixture_approval(&config, move |event| {
-        assert_eq!(event["mirror"], url);
-        assert_eq!(event["destination"], destination);
-        assert_eq!(event["package"], "@qa/kit@1.0.0");
-        assert_eq!(event["device"], "board");
-        assert!(!event.to_string().contains("ticket"));
-        assert_eq!(
-            storage.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        (false, true)
-    });
-    let request = approval.for_package("@qa/kit@1.0.0", Some("board"));
-    let err = transfer::verified(&repo, &blob, None, Some(request))
-        .await
-        .unwrap_err();
-    assert_eq!(err, "已取消 HTTP 取件");
-    assert!(!config.exists());
-    assert!(original.join().unwrap()[0].contains("armory_token=mirror-only"));
-}
-
-#[tokio::test]
-async fn each_cross_host_http_node_requires_its_own_grant() {
+async fn cross_host_http_download_is_automatic_and_keeps_mirror_credentials_on_the_mirror() {
     use crate::commands::catalog::tests::mirror;
     let (last, last_observed) = mirror(vec![
         "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfile".into(),
@@ -397,27 +292,8 @@ async fn each_cross_host_http_node_requires_its_own_grant() {
         digest: hash(b"file"),
         ticket: "source-ticket".into(),
     };
-    let home = tempfile::tempdir().unwrap();
-    let config = crate::config::config_file_path(home.path());
-    let destinations = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let approval = fixture_approval(&config, {
-        let destinations = Arc::clone(&destinations);
-        move |event| {
-            destinations
-                .lock()
-                .unwrap()
-                .push(event["destination"].as_str().unwrap().to_owned());
-            (true, false)
-        }
-    });
-    let request = approval.for_package("@qa/kit@1.0.0", None);
-    let delivered = transfer::verified(&repo, &blob, None, Some(request))
-        .await
-        .unwrap();
+    let delivered = transfer::verified(&repo, &blob, None).await.unwrap();
     assert_eq!(std::fs::read(delivered.path()).unwrap(), b"file");
-    assert!(!config.exists());
-    let expected = [storage.clone(), last.clone()];
-    assert_eq!(*destinations.lock().unwrap(), expected);
     assert!(original.join().unwrap()[0].contains("armory_token=mirror-only"));
     for (request, expected) in [
         (&observed.join().unwrap()[0], "/get?access=object-only"),
@@ -428,121 +304,6 @@ async fn each_cross_host_http_node_requires_its_own_grant() {
         assert!(request.to_lowercase().contains("terminal-platform: "));
         assert!(!request.to_lowercase().contains("terminal-version: "));
     }
-}
-
-#[tokio::test]
-async fn remembered_redirect_is_exact_revocable_and_does_not_bypass_transfer_checks() {
-    use crate::{commands::catalog::tests::mirror, config};
-    let home = tempfile::tempdir().unwrap();
-    let path = config::config_file_path(home.path());
-    let unapproved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    unapproved.set_nonblocking(true).unwrap();
-    let other_port = format!(
-        "http://localhost:{}",
-        unapproved.local_addr().unwrap().port()
-    );
-    let redirect = |target: &str| {
-        format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-    };
-    let file = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfile";
-    let (destination, observed) = mirror(vec![
-        file.into(),
-        file.into(),
-        file.replace("file", "fake"),
-        redirect(&format!("{other_port}/third-hop")),
-    ]);
-    let destination = destination.replacen("127.0.0.1", "localhost", 1);
-    let first = redirect(&format!("{destination}/object?access=private-ticket"));
-    let (url, source) = mirror(vec![
-        first.clone(),
-        first.clone(),
-        first.clone(),
-        first,
-        redirect(&format!("{destination}/another?access=second-ticket")),
-        redirect(&format!("{destination}/third?access=third-ticket")),
-    ]);
-    let repo = ConfiguredRepo {
-        alias: None,
-        url: format!("{url}/armory"),
-        token: Some("mirror-only".into()),
-        original_token: None,
-    };
-    let blob = layout::Blob {
-        path: "file".into(),
-        kind: layout::Kind::File,
-        name: None,
-        digest: hash(b"file"),
-        ticket: "source-ticket".into(),
-    };
-    let expected = json!({"mirror":format!("{url}/armory/"),"destination":destination});
-    let approval = fixture_approval(&path, {
-        let expected = expected.clone();
-        move |event| {
-            assert_eq!(event["mirror"], expected["mirror"]);
-            assert_eq!(event["destination"], expected["destination"]);
-            assert!(!event.to_string().contains("ticket"));
-            (true, true)
-        }
-    });
-    let request = approval.for_package("@qa/kit@1.0.0", None);
-    let delivered = transfer::verified(&repo, &blob, None, Some(request))
-        .await
-        .unwrap();
-    assert_eq!(std::fs::read(delivered.path()).unwrap(), b"file");
-    let stored = config::read_at(&path).await.unwrap();
-    assert_eq!(stored["httpRedirectGrants"], json!([expected]));
-
-    let prompts = Arc::new(AtomicUsize::new(0));
-    let destinations = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let reopened = fixture_approval(&path, {
-        let prompts = Arc::clone(&prompts);
-        let destinations = Arc::clone(&destinations);
-        move |event| {
-            prompts.fetch_add(1, Ordering::Relaxed);
-            destinations
-                .lock()
-                .unwrap()
-                .push(event["destination"].as_str().unwrap().to_owned());
-            (false, false)
-        }
-    });
-    let request = reopened.for_package("@qa/kit@1.0.0", None);
-    let fetch = |repo| transfer::verified(repo, &blob, None, Some(request));
-    let delivered = fetch(&repo).await.unwrap();
-    assert_eq!(std::fs::read(delivered.path()).unwrap(), b"file");
-    assert!(fetch(&repo).await.unwrap_err().contains("SHA-256"));
-    assert_eq!(prompts.load(Ordering::Relaxed), 0);
-    assert_eq!(
-        fetch(&repo).await.unwrap_err(),
-        "已取消 HTTP 取件",
-        "a remembered destination grant must not authorize the next node"
-    );
-    assert_eq!(prompts.load(Ordering::Relaxed), 1);
-    assert_eq!(*destinations.lock().unwrap(), [other_port.clone()]);
-    let another_mount = ConfiguredRepo {
-        alias: None,
-        url: format!("{url}/other"),
-        ..repo.clone()
-    };
-    assert_eq!(fetch(&another_mount).await.unwrap_err(), "已取消 HTTP 取件");
-    assert_eq!(prompts.load(Ordering::Relaxed), 2);
-
-    let grant = serde_json::from_value(expected).unwrap();
-    let settings = config::revoke_http_redirect_grant_at(&path, &grant)
-        .await
-        .unwrap();
-    assert_eq!(settings["config"]["httpRedirectGrants"], json!([]));
-    assert_eq!(fetch(&repo).await.unwrap_err(), "已取消 HTTP 取件");
-    assert_eq!(prompts.load(Ordering::Relaxed), 3);
-    assert!(source.join().unwrap()[0].contains("armory_token=mirror-only"));
-    for req in observed.join().unwrap() {
-        assert!(!req.contains("source-ticket") && !req.to_lowercase().contains("cookie:"));
-    }
-    unapproved.set_nonblocking(true).unwrap();
-    assert_eq!(
-        unapproved.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
 }
 
 #[tokio::test]
@@ -637,11 +398,6 @@ async fn installation_fetches_the_planned_release_and_preserves_nested_tar_modes
         ReleaseCoordinates::from_release(&json!({"platform":"SylixOS","architecture":"arm64"}))
             .unwrap();
     let home = tempfile::tempdir().unwrap();
-    let config = crate::config::config_file_path(home.path());
-    let approval = fixture_approval(&config, move |event| {
-        (event["destination"] == destination, false)
-    });
-    let request = approval.for_package("@qa/kit@1.0.0", Some("board"));
     let cache = home.path().join("cache");
     let digest = hash(&body);
     let entry = cache.join(&digest[..2]).join(&digest);
@@ -651,7 +407,6 @@ async fn installation_fetches_the_planned_release_and_preserves_nested_tar_modes
         &repo,
         "@qa/kit@1.0.0",
         &selected,
-        Some(request),
         payload::InstallPayloadOptions::default(),
         Some(cache.clone()),
     )
@@ -707,29 +462,12 @@ async fn native_payload_real_libfftw3() {
         release: "3.6.5".into(),
         installed: vec![],
     };
-    let home = tempfile::tempdir().unwrap();
-    let config = crate::config::config_file_path(home.path());
-    let approval = std::env::var("ARMORY_QA_ONCE_DESTINATION")
-        .ok()
-        .map(|destination| {
-            let source = std::env::var("ARMORY_QA_EXPECTED_MIRROR_URL").unwrap();
-            assert_eq!(source.trim_end_matches('/'), repo.url.trim_end_matches('/'));
-            let url = url::Url::parse(&destination).unwrap();
-            assert_eq!(url.origin().ascii_serialization(), destination);
-            let grant = crate::config::HttpRedirectGrant::for_redirect(&source, &url).unwrap();
-            let used = std::sync::atomic::AtomicBool::new(false);
-            fixture_approval(&config, move |event| {
-                (
-                    event["mirror"] == grant.mirror()
-                        && event["destination"] == destination
-                        && !used.swap(true, Ordering::Relaxed),
-                    false,
-                )
-            })
-        });
-    let request = approval
-        .as_ref()
-        .map(|approval| approval.for_package("@sylixos-middleware/libfftw3@3.3.11", None));
+    assert_eq!(
+        repo.url.trim_end_matches('/'),
+        std::env::var("ARMORY_QA_EXPECTED_MIRROR_URL")
+            .unwrap()
+            .trim_end_matches('/')
+    );
     let raw = "@sylixos-middleware/libfftw3@3.3.11";
     let spec = crate::commands::metadata::Spec::parse(raw).unwrap();
     let metadata = spec.release_for_device(repo, &device).await.unwrap();
@@ -740,7 +478,6 @@ async fn native_payload_real_libfftw3() {
         repo,
         raw,
         &selected,
-        request,
         payload::InstallPayloadOptions::default(),
     )
     .await

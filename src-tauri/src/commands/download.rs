@@ -6,7 +6,6 @@ mod tests;
 mod transfer;
 
 use super::{metadata::Spec, ConfiguredRepo};
-use crate::approval::Approval;
 use layout::Layout;
 use serde_json::Value;
 use std::{
@@ -50,7 +49,6 @@ pub(super) async fn materialize(
     raw_spec: &str,
     downloads: &Path,
     cache: Option<PathBuf>,
-    approval: Option<Approval>,
 ) -> Result<PathBuf, String> {
     let spec = Spec::parse(raw_spec)?;
     let pkg = spec.release(&repo, true).await?;
@@ -67,7 +65,6 @@ pub(super) async fn materialize(
     write_json(folder.path(), "checksum.json", &layout.checksums)?;
     let repo = Arc::new(repo);
     let cache = cache.map(transfer::Cache::read_write);
-    let approval = approval.map(|approval| Arc::new((approval, raw_spec.to_owned())));
     let mut tree = archive::Tree::default();
     let mut iter = layout.blobs.into_iter();
     loop {
@@ -75,12 +72,8 @@ pub(super) async fn materialize(
         for (index, blob) in iter.by_ref().take(4).enumerate() {
             let repo = Arc::clone(&repo);
             let cache = cache.clone();
-            let approval = approval.clone();
             group.spawn(async move {
-                let request = approval
-                    .as_deref()
-                    .map(|(approval, spec)| approval.for_package(spec, None));
-                let data = transfer::verified(&repo, &blob, cache.clone(), request).await?;
+                let data = transfer::verified(&repo, &blob, cache.clone()).await?;
                 Ok::<_, String>((index, blob.kind, blob.path, data))
             });
         }

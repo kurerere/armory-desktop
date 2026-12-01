@@ -76,6 +76,7 @@ try {
         if ($Scenario -eq 'Redirect') {
             $mirror.token = 'fixture-download-token'
             $config.localRepoCachePath = ''
+            $config.httpRedirectGrants = @(@{mirror='http://old.invalid';destination='http://unused.invalid'})
         }
         $config | ConvertTo-Json -Depth 4 | Set-Content "$scratch/.armory/config.json" -Encoding utf8NoBOM
     }
@@ -159,25 +160,13 @@ try {
         }
         Show-AllPackages
         Activate (Wait-Value { Named $download })
-        if ($Scenario -eq 'Redirect') {
-            $cancel = Wait-Value { Named '取消取件' }
-            if ((Test-Path $env:ARMORY_REDIRECT_FIXTURE) -or !(Named '允许明文 HTTP 取件？')) { throw 'Missing prompt or storage contacted before confirmation' }
-            Save-Window redirect
-            Activate $cancel
-            $null = Wait-Value { Named '已取消 HTTP 取件' }
-            if (Test-Path $env:ARMORY_REDIRECT_FIXTURE) { throw 'Storage contacted after cancellation' }
-            Activate (Wait-Value { $button = Named $download; if ($button -and $button.Current.IsEnabled) { $button } })
-            $allow = Wait-Value { Named '仅允许本次' }
-            if (Test-Path $env:ARMORY_REDIRECT_FIXTURE) { throw 'Storage contacted before the second decision' }
-            Activate $allow
-        }
-        function Wait-VerifiedDownload($previous) {
+        function Wait-VerifiedDownload {
             $notice = Wait-Value {
                 $root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) |
                     Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::StatusBar -or $_.Current.Name.StartsWith('已下载至 ') } | ForEach-Object {
                         if ($_.Current.Name) { $_.Current.Name }
                         else { $_.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } }
-                    } | Where-Object { $_ -and $_ -ne $previous -and ($Scenario -ne 'Redirect' -or $_.StartsWith('已下载至 ')) } | Select-Object -First 1
+                    } | Where-Object { $_ } | Select-Object -First 1
             }
             if (!$notice.StartsWith('已下载至 ')) { throw "Download status: $notice" }
             $output = $notice.Substring('已下载至 '.Length)
@@ -191,38 +180,14 @@ try {
             if ((Get-FileHash -LiteralPath "$output/native.txt").Hash.ToLowerInvariant() -cne $checksum.files[0].checksum.Substring(7)) { throw 'Downloaded file failed SHA-256 check' }
             $notice
         }
-        $firstDownload = Wait-VerifiedDownload
+        $null = Wait-VerifiedDownload
         if ($Scenario -eq 'Redirect') {
             $requests = @(Get-Content -LiteralPath $env:ARMORY_REDIRECT_FIXTURE)
             if ($requests.Count -ne 1 -or $requests[0] -cne 'clean') { throw 'Expected one storage request with no mirror credential' }
-
-            Activate (Wait-Value { $button = Named $download; if ($button -and $button.Current.IsEnabled) { $button } })
-            $remember = Wait-Value { Named '允许并记住' }
-            if (@(Get-Content -LiteralPath $env:ARMORY_REDIRECT_FIXTURE).Count -ne 1) { throw 'One-time approval was reused' }
-            Activate $remember
-            $null = Wait-VerifiedDownload $firstDownload
-            if (!$desktop.CloseMainWindow() -or !$desktop.WaitForExit(10000)) { throw 'The fixture desktop did not close normally' }
-            Start-FixtureWindow
-            Show-AllPackages
-            Activate (Wait-Value { Named $download })
-            $null = Wait-VerifiedDownload
-
             Activate (Wait-Value { Named '设置' })
-            $revoke = Wait-Value {
-                $root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) |
-                    Where-Object { $_.Current.Name.StartsWith('撤销授权') -and $_.Current.IsEnabled } | Select-Object -First 1
-            }
-            Save-Window redirect-settings
-            Activate $revoke
-            $null = Wait-Value { if (!(Named 'HTTP 取件授权')) { $true } }
-            Activate (Wait-Value { Named '制品仓库' })
-            Activate (Wait-Value { Named $download })
-            $cancelAgain = Wait-Value { Named '取消取件' }
-            $requests = @(Get-Content -LiteralPath $env:ARMORY_REDIRECT_FIXTURE)
-            if ($requests.Count -ne 3 -or @($requests | Where-Object { $_ -cne 'clean' }).Count) { throw 'Expected three credential-free requests, none after revocation' }
-            Activate $cancelAgain
-            $null = Wait-Value { Named '已取消 HTTP 取件' }
-            'PASS: one-time confirmation, remembered approval across restart, revocation and credential isolation'
+            $null = Wait-Value { Named '保存路径' }
+            if (Named 'HTTP 取件授权') { throw 'Legacy grant list is still visible' }
+            'PASS: automatic HTTP download redirect, no mirror credential at storage, no grant settings'
         }
         'PASS: native download button produced verified file, manifest and checksum'
         return

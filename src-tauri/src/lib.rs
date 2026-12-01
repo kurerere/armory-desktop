@@ -56,7 +56,6 @@ pub fn run() {
             commands::deployment::install_packages,
             commands::deployment::check_install,
             commands::get_settings,
-            commands::revoke_http_redirect_grant,
             commands::set_settings,
         ])
         .run(tauri::generate_context!())

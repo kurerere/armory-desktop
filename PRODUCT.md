@@ -46,6 +46,6 @@ Armory Desktop uses its Rust backend to browse mirrors, verify accounts, downloa
 
 ## Product Principles
 
-- Keep compatible configuration and credentials local. Never forward mirror credentials to redirected object storage.
+- Artifact downloads follow HTTP redirects from an HTTP mirror to its file server without prompting. Never forward mirror credentials across origins, allow HTTPS downgrades, or skip content verification. Legacy download grants are ignored.
 - Preserve exact source, version and device identity in all results. An ambiguous write is not a successful installation.
 - Honor the locked Magpie Desktop ergonomics: dense scannable lists, fixed-column action alignment, zero-reflow scrollbars, and clear contrast.

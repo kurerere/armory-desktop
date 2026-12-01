@@ -1,5 +1,4 @@
 use super::{archive::MAX_BYTES, layout::Blob};
-use crate::approval::Request;
 use crate::commands::{catalog, ConfiguredRepo};
 use reqwest::{header, StatusCode};
 use sha2::{Digest, Sha256};
@@ -112,17 +111,12 @@ fn remember(cache: &Cache, digest: &str, source: &Path, size: u64) -> std::io::R
     Ok(())
 }
 
-async fn open_blob(
-    repo: &ConfiguredRepo,
-    blob: &Blob,
-    approval: Option<Request<'_>>,
-) -> Result<reqwest::Response, String> {
+async fn open_blob(repo: &ConfiguredRepo, blob: &Blob) -> Result<reqwest::Response, String> {
     let mut query = vec![("signedCode", blob.ticket.as_str())];
     if let Some(name) = blob.name.as_deref() {
         query.push(("name", name));
     }
     let request = catalog::get(repo, "blob/download", &query).await?;
-    let base = catalog::api_base(&repo.url)?;
     let mut client = request.client;
     let initial = request
         .request
@@ -166,20 +160,7 @@ async fn open_blob(
         {
             return Err("不安全的制品下载跳转".into());
         }
-        if next.scheme() == "http" && base.host() != next.host() {
-            let (source, destination) = (base.origin(), next.origin());
-            let Some(approval) = approval else {
-                return Err(format!(
-                    "镜像将制品转到另一台 HTTP 服务器（{} → {}），未向目标发送请求",
-                    source.ascii_serialization(),
-                    destination.ascii_serialization(),
-                ));
-            };
-            drop(response);
-            approval.confirm(&repo.url, &next).await?;
-        } else {
-            drop(response);
-        }
+        drop(response);
         if url.origin() != next.origin() {
             client = catalog::client()?.clone();
         }
@@ -193,7 +174,6 @@ pub(super) async fn verified(
     repo: &ConfiguredRepo,
     blob: &Blob,
     cache: Option<Cache>,
-    approval: Option<Request<'_>>,
 ) -> Result<NamedTempFile, String> {
     let temp = NamedTempFile::new().map_err(|_| "无法创建下载临时文件")?;
     if let Some(cache) = &cache {
@@ -210,7 +190,7 @@ pub(super) async fn verified(
     let mut dest = File::create(temp.path())
         .await
         .map_err(|_| "无法打开下载临时文件")?;
-    let mut response = open_blob(repo, blob, approval).await?;
+    let mut response = open_blob(repo, blob).await?;
     let length = response.content_length();
     if length.is_some_and(|n| n > MAX_BYTES) {
         return Err("单个制品超过下载大小限制".into());

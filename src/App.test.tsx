@@ -621,8 +621,7 @@ describe("Armory Desktop", () => {
     expect(selected.getAttribute("aria-checked")).toBe("true")
     expect(screen.getByRole("button", { name: "安装选中 (1)" })).toBeTruthy()
     expect(download).toHaveBeenCalledExactlyOnceWith(
-      { repoAlias: "default", repoUrl: "https://armory.acoinfo.com", spec },
-      expect.any(Function)
+      { repoAlias: "default", repoUrl: "https://armory.acoinfo.com", spec }
     )
     expect(button.getAttribute("aria-disabled")).toBe("true")
     expect(screen.queryByRole("dialog")).toBeNull()
@@ -633,77 +632,6 @@ describe("Armory Desktop", () => {
     await user.click(button)
     await screen.findByText("文件下载失败")
     expect(button.getAttribute("aria-disabled")).not.toBe("true")
-  })
-
-  test("asks per pending download and never treats Escape as approval", async () => {
-    const user = userEvent.setup()
-    const spec = "@armory/diagnostic-archive@2.0.4"
-    const request = { kind: "redirect", id: "41", mirror: "http://mirror.test:8080", destination: "http://files.test:9090", package: spec, device: null } as const
-    let finish!: (path: string) => void
-    vi.spyOn(armoryApi, "downloadPackage").mockImplementationOnce((_target, update) => {
-      update(request)
-      update({ ...request, id: "42", destination: "http://files.test:9091" })
-      update({ ...request, id: "43", destination: "http://files.test:9092" })
-      return new Promise((resolve) => { finish = resolve })
-    })
-    const answer = vi.spyOn(armoryApi, "answerOperationApproval").mockResolvedValue(undefined)
-    render(() => <App />)
-    await user.click(await screen.findByRole("button", { name: "仅显示可安装", pressed: true }))
-    await user.click(await screen.findByRole("button", { name: `下载 ${spec}` }))
-    const dialog = within(await screen.findByRole("alertdialog", { name: "允许明文 HTTP 取件？" }))
-    expect(dialog.getByText(request.mirror)).toBeTruthy()
-    expect(dialog.getByText(request.destination)).toBeTruthy()
-    expect(dialog.getByText(spec)).toBeTruthy()
-    expect(answer).not.toHaveBeenCalled()
-    await waitFor(() => expect(document.activeElement).toBe(dialog.getByRole("button", { name: "取消取件" })))
-    const refused = await agent.act({
-      steps: [{ ref: "允许明文 HTTP 取件？", action: "press", args: ["仅允许本次"] }],
-    })
-    expect(refused.ok).toBe(false)
-    expect(refused.error?.message).toMatch(/person/i)
-    expect(answer).not.toHaveBeenCalled()
-    await user.keyboard("{Escape}")
-    expect(answer).toHaveBeenCalledExactlyOnceWith("41", false)
-    await screen.findByText("http://files.test:9091")
-    await user.click(screen.getByRole("button", { name: "仅允许本次" }))
-    expect(answer.mock.calls).toEqual([["41", false], ["42", true]])
-    await screen.findByText("http://files.test:9092")
-    const remember = await agent.act({
-      steps: [{ ref: "允许明文 HTTP 取件？", action: "press", args: ["允许并记住"] }],
-    })
-    expect(remember.ok).toBe(false)
-    expect(remember.error?.message).toMatch(/person/i)
-    expect(answer).toHaveBeenCalledTimes(2)
-    await user.click(screen.getByRole("button", { name: "允许并记住" }))
-    expect(answer).toHaveBeenLastCalledWith("43", true, true)
-    finish("Downloads/verified-file")
-    await screen.findByText("已下载至 Downloads/verified-file")
-    expect(screen.queryByRole("alertdialog")).toBeNull()
-  })
-
-  test("shows the dependency and device in an install download prompt", async () => {
-    const user = userEvent.setup()
-    const device = "sylix-demo-01"
-    const dependency = "@qa/dependency@2.0.0"
-    let deny!: (reason: Error) => void
-    vi.spyOn(armoryApi, "installPackages").mockImplementationOnce((_request, _progress, update) => {
-      update?.({ kind: "redirect", id: "43", mirror: "http://mirror.test", destination: "http://files.test", package: dependency, device })
-      return new Promise((_resolve, reject) => { deny = reject })
-    })
-    const answer = vi.spyOn(armoryApi, "answerOperationApproval").mockImplementation(async () => {
-      deny(new Error("已取消 HTTP 取件"))
-    })
-    render(() => <App />)
-    await user.click(await screen.findByRole("button", { name: "安装 @sylixos/vsoa-core@1.4.2" }))
-    const install = within(await screen.findByRole("dialog", { name: "安装软件包到设备" }))
-    await user.click(install.getByRole("checkbox", { name: device }))
-    await user.click(install.getByRole("button", { name: "开始安装 (1)" }))
-    const prompt = within(await screen.findByRole("alertdialog", { name: "允许明文 HTTP 取件？" }))
-    expect(prompt.getByText(`${dependency} · ${device}`)).toBeTruthy()
-    await user.click(prompt.getByRole("button", { name: "取消取件" }))
-    expect(answer).toHaveBeenCalledExactlyOnceWith("43", false)
-    expect(await install.findByText("已取消 HTTP 取件")).toBeTruthy()
-    expect(screen.queryByRole("alertdialog")).toBeNull()
   })
 
   test("runs lifecycle scripts without asking for a second approval", async () => {
@@ -856,7 +784,7 @@ describe("Armory Desktop", () => {
     expect(armoryApi.answerOperationApproval).toHaveBeenCalledExactlyOnceWith("boot", true)
     if (select) {
       await user.click(prompt.getByRole("button", { name: "arm64-generic" }))
-      expect(armoryApi.answerOperationApproval).toHaveBeenLastCalledWith("arch", true, undefined, 1)
+      expect(armoryApi.answerOperationApproval).toHaveBeenLastCalledWith("arch", true, 1)
     } else {
       await user.keyboard("{Escape}")
       expect(armoryApi.answerOperationApproval).toHaveBeenLastCalledWith("arch", false)
@@ -1485,36 +1413,6 @@ describe("Armory Desktop", () => {
     await user.click(screen.getByRole("button", { name: "设置" }))
     expect(screen.getByLabelText<HTMLInputElement>("本地缓存路径").value).toBe("/tmp/fixture-cache")
     expect((await getSettings()).localRepoCachePath).toBe("/tmp/fixture-cache")
-  })
-
-  test("refreshes HTTP grants on entry and revokes only the chosen pair", async () => {
-    const user = userEvent.setup()
-    const initial = await getSettings()
-    const first = { mirror: "http://mirror.test/one/", destination: "http://files.test:9090" }
-    const second = { mirror: "http://mirror.test/two/", destination: "http://files.test:9091" }
-    const load = vi.spyOn(armoryApi, "getSettings").mockResolvedValue(initial)
-    const revoke = vi.spyOn(armoryApi, "revokeHttpRedirectGrant")
-      .mockRejectedValueOnce(new Error("无法保存设置"))
-      .mockResolvedValueOnce({ ...initial, httpRedirectGrants: [second] })
-    render(() => <App />)
-    const settingsButton = screen.getByRole("button", { name: "设置" })
-    await user.click(settingsButton)
-    await waitFor(() => expect(load).toHaveBeenCalledTimes(1))
-    expect(screen.queryByRole("heading", { name: "HTTP 取件授权" })).toBeNull()
-    await user.click(screen.getByRole("button", { name: "制品仓库" }))
-    load.mockResolvedValue({ ...initial, httpRedirectGrants: [first, second] })
-    await user.click(settingsButton)
-    const revokeButton = (grant: typeof first) =>
-      screen.getByRole("button", { name: `撤销授权 ${grant.mirror} → ${grant.destination}` })
-    await screen.findByRole("heading", { name: "HTTP 取件授权" })
-    await user.click(revokeButton(first))
-    await screen.findByText("无法保存设置")
-    expect(revokeButton(first)).toBeTruthy()
-    await user.click(revokeButton(first))
-    expect(revoke.mock.calls).toEqual([[first], [first]])
-    await screen.findByText("已撤销 HTTP 取件授权")
-    expect(screen.queryByText(first.mirror)).toBeNull()
-    expect(revokeButton(second)).toBeTruthy()
   })
 
   test.each(["clear button", "keyboard"] as const)("clears the keyword without disabling the installability filter after clearing with the %s", async (method) => {

@@ -440,18 +440,16 @@ pub(in crate::commands) async fn prepare_for_install(
     repo: &ConfiguredRepo,
     raw: &str,
     selected: &ReleaseCoordinates,
-    approval: Option<crate::approval::Request<'_>>,
     options: InstallPayloadOptions,
 ) -> Result<(Payload, Option<String>), String> {
     let cache = super::configured_cache().await.ok().flatten();
-    prepare_for_install_with_cache(repo, raw, selected, approval, options, cache).await
+    prepare_for_install_with_cache(repo, raw, selected, options, cache).await
 }
 
 pub(super) async fn prepare_for_install_with_cache(
     repo: &ConfiguredRepo,
     raw: &str,
     selected: &ReleaseCoordinates,
-    approval: Option<crate::approval::Request<'_>>,
     options: InstallPayloadOptions,
     cache: Option<PathBuf>,
 ) -> Result<(Payload, Option<String>), String> {
@@ -476,7 +474,7 @@ pub(super) async fn prepare_for_install_with_cache(
     let mut pack = Pack::new(output);
     let cache = cache.map(transfer::Cache::write_only);
     for blob in layout.blobs {
-        let data = transfer::verified(repo, &blob, cache.clone(), approval).await?;
+        let data = transfer::verified(repo, &blob, cache.clone()).await?;
         pack = tokio::task::spawn_blocking(move || {
             pack.add_blob(blob.kind, &blob.path, data.path(), options)?;
             Ok::<_, String>(pack)

@@ -18,7 +18,6 @@ import {
   listRepos,
   removeRemoteDevice,
   removeRepo,
-  revokeHttpRedirectGrant,
   searchPackages,
   setRemoteDevice,
   setRepo,
@@ -33,7 +32,6 @@ import type {
   BatchInstallSummary,
   DesktopSettings,
   DesktopSettingsPatch,
-  HttpRedirectGrant,
   NavSection,
   PackageTarget,
   RemoteDevice,
@@ -85,7 +83,7 @@ export function App() {
   const [loadingRemotes, setLoadingRemotes] = createSignal(false)
 
   const [settings, setSettings] = createSignal<DesktopSettings | null>(null)
-  const [settingsMutation, setSettingsMutation] = createSignal<"save" | "revoke" | null>(null)
+  const [savingSettings, setSavingSettings] = createSignal(false)
   let settingsRevision = 0
 
   const [installOpen, setInstallOpen] = createSignal(false)
@@ -352,7 +350,7 @@ export function App() {
     if (downloads().has(key)) return
     setDownloads((active) => new Set(active).add(key))
     try {
-      const directory = await downloadPackage(target, approval.onEvent)
+      const directory = await downloadPackage(target)
       pushNotice("success", `已下载至 ${directory}`)
     } catch (err) {
       pushNotice("error", err instanceof Error ? err.message : String(err))
@@ -408,22 +406,18 @@ export function App() {
     pushNotice("success", `已清理设备 ${alias} 平台缓存`)
   }
 
-  async function mutateSettings(
-    kind: "save" | "revoke",
-    update: () => Promise<DesktopSettings>,
-    message: string,
-  ) {
-    if (settingsMutation() || !settings()) return
-    setSettingsMutation(kind)
+  async function handleSaveSettings(patch: DesktopSettingsPatch) {
+    if (savingSettings() || !settings()) return
+    setSavingSettings(true)
     try {
-      const updated = await update()
+      const updated = await saveSettings(patch)
       settingsRevision++
       setSettings(updated)
-      pushNotice("success", message)
+      pushNotice("success", "已保存设置")
     } catch (err) {
       pushNotice("error", err instanceof Error ? err.message : String(err))
     } finally {
-      setSettingsMutation(null)
+      setSavingSettings(false)
     }
   }
 
@@ -496,9 +490,8 @@ export function App() {
                 <SettingsView
                   settings={settings()}
                   theme={theme()}
-                  pendingMutation={settingsMutation()}
-                  onSaveSettings={(patch: DesktopSettingsPatch) => mutateSettings("save", () => saveSettings(patch), "已保存设置")}
-                  onRevokeGrant={(grant: HttpRedirectGrant) => mutateSettings("revoke", () => revokeHttpRedirectGrant(grant), "已撤销 HTTP 取件授权")}
+                  saving={savingSettings()}
+                  onSaveSettings={handleSaveSettings}
                   onThemeChange={handleThemeChange}
                   updater={updater}
                 />
