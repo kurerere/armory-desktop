@@ -400,6 +400,7 @@ dialog::backdrop,
 }
 
 .app-sidebar {
+  position: relative;
   width: 212px;
   display: flex;
   flex-direction: column;
@@ -468,18 +469,15 @@ dialog::backdrop,
   }
 }
 
-.sidebar-header {
-  display: flex;
-  align-items: center;
-  min-height: 40px;
-  margin-bottom: 6px;
-  user-select: none;
-}
-
-.sidebar-header .sidebar-toggle {
-  width: 31px;
-  height: 30px;
-  flex: none;
+.icon-btn.sidebar-toggle {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-end: -0.5px;
+  translate: 50% -50%;
+  z-index: 1;
+  border-color: var(--line);
+  background: var(--card);
+  color: var(--ctl-fg);
 }
 
 .sidebar-navigation {

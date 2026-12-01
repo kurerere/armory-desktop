@@ -49,19 +49,17 @@ export function Sidebar(props: SidebarProps) {
 
   return (
     <aside class="app-sidebar" aria-label="主导航" data-collapsed={collapsed() ? "" : undefined}>
-      <div class="sidebar-header">
-        <button
-          type="button"
-          class="icon-btn sidebar-toggle"
-          aria-label={collapsed() ? "展开侧栏" : "收起侧栏"}
-          title={collapsed() ? "展开侧栏" : "收起侧栏"}
-          aria-expanded={collapsed() ? "false" : "true"}
-          aria-controls="sidebar-navigation"
-          onClick={() => setCollapsed((value) => !value)}
-        >
-          <SidebarIcon />
-        </button>
-      </div>
+      <button
+        type="button"
+        class="icon-btn sidebar-toggle"
+        aria-label={collapsed() ? "展开侧栏" : "收起侧栏"}
+        title={collapsed() ? "展开侧栏" : "收起侧栏"}
+        aria-expanded={collapsed() ? "false" : "true"}
+        aria-controls="sidebar-navigation"
+        onClick={() => setCollapsed((value) => !value)}
+      >
+        <SidebarIcon />
+      </button>
 
       <nav id="sidebar-navigation" class="sidebar-navigation" aria-label="功能分区">
         <div role="group" aria-label="使用">
