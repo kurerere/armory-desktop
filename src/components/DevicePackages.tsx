@@ -89,6 +89,7 @@ function DeviceInventory(props: DevicePackagesProps) {
   }))
   const [plan, setPlan] = createSignal<RemovalPlan | null>(null)
   const [index, setIndex] = createSignal(0)
+  const [skipped, setSkipped] = createSignal(new Set<number>())
   const selected = () => plan()?.items[index()]
   const [removal, setRemoval] = createSignal<Removal>({ status: "ready" })
   const [removeError, setRemoveError] = createSignal("")
@@ -118,6 +119,7 @@ function DeviceInventory(props: DevicePackagesProps) {
     return `${completed}/${total} 项`
   }
   function itemStatus(position: number) {
+    if (skipped().has(position)) return "已跳过"
     if (position !== index()) return position < index() ? "已卸载" : "待卸载"
     if (removing()) return "卸载中"
     if (removal().status === "failed") return "卸载失败"
@@ -160,6 +162,7 @@ function DeviceInventory(props: DevicePackagesProps) {
     setForceRemove(false)
     setIgnoreScripts(false)
     setIndex(0)
+    setSkipped(new Set<number>())
     setPlan({
       device: { ...props.device }, inventoryDevice: props.device, queries: props.queries,
       items: items.map((pkg) => ({ ...pkg })), batch,
@@ -194,13 +197,25 @@ function DeviceInventory(props: DevicePackagesProps) {
     return result.kind === "uninstalled" ? { completed: [spec] } : { completed: [], stopped: { ...result, package: spec } }
   }
 
-  async function confirmRemove(override = false) {
+  async function confirmRemove(decision: "confirm" | "force" | "skip" = "confirm") {
     const run = plan()
     if (!run || !isCurrent(run) || inFlight) return
-    const start = index()
+    let start = index()
     const force = forceRemove()
     const skipScripts = ignoreScripts()
     let blocked = warning()
+    if (decision === "skip") {
+      if (!run.batch || !blocked) return
+      const skippedSpec = formatPackageSpec(run.items[start])
+      setSkipped((previous) => new Set(previous).add(start))
+      setChecked((previous) => {
+        const next = new Set(previous)
+        next.delete(skippedSpec)
+        return next
+      })
+      start++
+      blocked = null
+    }
     inFlight = true
     setRemoveError("")
     try {
@@ -210,7 +225,7 @@ function DeviceInventory(props: DevicePackagesProps) {
         setRemoval({ status: "running", phase: "waiting" })
         let active = true
         try {
-          const options = { force: force || (override && i === start), ignoreScripts: skipScripts }
+          const options = { force: force || (decision === "force" && i === start), ignoreScripts: skipScripts }
           const { completed, stopped } = await removeItem(run, run.items[i], options, (phase) => {
             if (active && isCurrent(run)) setRemoval({ status: "running", phase })
           })
@@ -436,7 +451,11 @@ function DeviceInventory(props: DevicePackagesProps) {
             <Show when={warning()}>
               <Button class="danger-btn me-auto" data-variant="solid" pendingAnnouncement=""
                 data-agent-confirm={`跳过依赖检查并卸载 ${plan()?.device.alias} 上的 ${spec()}`}
-                onClick={() => confirmRemove(true)}>仍要卸载</Button>
+                onClick={() => confirmRemove("force")}>仍要卸载</Button>
+              <Show when={plan()?.batch}>
+                <Button class="ghost-btn" data-agent-confirm={`保留 ${spec()} 并继续 ${plan()?.device.alias} 的卸载队列`}
+                  onClick={() => confirmRemove("skip")}>跳过此项</Button>
+              </Show>
             </Show>
             <AlertDialogClose class="ghost-btn" disabled={removing()}>{selected() ? "取消" : "关闭"}</AlertDialogClose>
             <Show when={selected() && !warning()}>

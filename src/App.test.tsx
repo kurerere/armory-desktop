@@ -1820,6 +1820,42 @@ describe("Armory Desktop", () => {
     expect(device.getByRole("checkbox", { name: "选择 @qa/tool@2.0.0" })).toBeTruthy()
   })
 
+  test("skips only the version awaiting a dependency decision and keeps it installed", async () => {
+    const user = userEvent.setup()
+    const packages = ["first", "libpcap", "jsoncpp", "last"].map((name) => ({ namespace: "qa", name, version: "1.0.0" }))
+    vi.spyOn(armoryApi, "listInstalledPackages").mockResolvedValue(packages)
+    const remove = vi.spyOn(armoryApi, "uninstallPackageSelection")
+      .mockResolvedValueOnce({ completed: ["@qa/first@1.0.0"] })
+      .mockResolvedValueOnce({ completed: [], stopped: { kind: "dependents", package: "@qa/libpcap@1.0.0", packages: ["@qa/tcpdump@4.8.1"] } })
+      .mockResolvedValueOnce({ completed: ["@qa/jsoncpp@1.0.0"] })
+      .mockResolvedValueOnce({ completed: [], stopped: { kind: "dependencyCheckFailed", package: "@qa/last@1.0.0", reason: "镜像离线" } })
+    render(() => <App />)
+    await user.click(screen.getByRole("button", { name: "设备配置" }))
+    await user.click(await screen.findByRole("button", { name: "sylix-demo-01 已安装软件包" }))
+    for (const pkg of packages) {
+      await user.click(await screen.findByRole("checkbox", { name: `选择 @qa/${pkg.name}@1.0.0` }))
+    }
+    await user.click(screen.getByRole("button", { name: /卸载所选/ }))
+    const dialog = within(await screen.findByRole("alertdialog"))
+    expect(dialog.queryByRole("button", { name: "跳过此项" })).toBeNull()
+    await user.click(dialog.getByRole("button", { name: "确认卸载" }))
+    await dialog.findByText("@qa/tcpdump@4.8.1")
+    await user.click(dialog.getByRole("button", { name: "跳过此项" }))
+    await dialog.findByText("镜像离线")
+    const rows = within(dialog.getByRole("list", { name: "所选卸载版本" })).getAllByRole("listitem")
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "@qa/first@1.0.0已卸载", "@qa/libpcap@1.0.0已跳过", "@qa/jsoncpp@1.0.0已卸载", "@qa/last@1.0.0等待确认",
+    ])
+    await user.click(dialog.getByRole("button", { name: "跳过此项" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(remove.mock.calls.map(([, pkg, options]) => [pkg.name, options.force])).toEqual([
+      ["first", false], ["libpcap", false], ["jsoncpp", false], ["last", false],
+    ])
+    expect(screen.getAllByRole("checkbox", { name: /^选择 @qa\// }).map((box) => box.getAttribute("aria-label")))
+      .toEqual(["选择 @qa/libpcap@1.0.0", "选择 @qa/last@1.0.0"])
+    expect(screen.queryByRole("button", { name: /卸载所选/ })).toBeNull()
+  })
+
   test("continues after a reported cleanup failure without replaying a completed uninstall", async () => {
     const user = userEvent.setup()
     const tool = { namespace: "qa", name: "tool", version: "1.0.0" }
