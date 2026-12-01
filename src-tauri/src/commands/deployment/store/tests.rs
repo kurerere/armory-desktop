@@ -16,13 +16,14 @@ enum Response {
     Lose,
 }
 
-fn fixture(root: PathBuf, ack: Response) -> (Connection, thread::JoinHandle<()>) {
+fn fixture(root: PathBuf, ack: Response) -> (Connection, thread::JoinHandle<usize>) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = server.local_addr().unwrap();
     let worker = thread::spawn(move || {
         let (mut ctl, _) = server.accept().unwrap();
         let input = BufReader::new(ctl.try_clone().unwrap());
         let mut data = None;
+        let mut root_listings = 0;
         ctl.write_all(b"220 Fixture\r\n").unwrap();
         for line in input.lines() {
             let line = line.unwrap();
@@ -35,7 +36,10 @@ fn fixture(root: PathBuf, ack: Response) -> (Connection, thread::JoinHandle<()>)
                 }
                 cmd if cmd.starts_with("LIST ") => {
                     let base = match &cmd[5..] {
-                        "/" => Some(root.clone()),
+                        "/" => {
+                            root_listings += 1;
+                            Some(root.clone())
+                        }
                         "/bin" => Some(root.join("bin")),
                         "/bin/dir" => Some(root.join("bin/realdir")),
                         _ => None,
@@ -107,6 +111,7 @@ fn fixture(root: PathBuf, ack: Response) -> (Connection, thread::JoinHandle<()>)
             };
             write!(ctl, "{reply}\r\n").unwrap();
         }
+        root_listings
     });
     let ftp = FtpStream::connect(endpoint).unwrap();
     (Connection::Sylix(ftp), worker)
@@ -177,9 +182,31 @@ fn ftp_paths_traverse_directory_links_and_reject_file_links() {
     assert_eq!(entry.name, "tool");
     assert!(entry.regular);
     assert_eq!(files.inspect("/bin/dir").unwrap(), Node::Leaf);
-    assert!(files.entry("/bin/link/child").is_err());
+    assert!(
+        matches!(files.entry("/bin/link/child"), Err(Failure::Rejected(msg))
+        if msg.contains("LIST /bin/link") && msg.contains("550"))
+    );
     drop(connection);
     worker.join().unwrap();
+}
+
+#[test]
+fn backups_reuse_the_parent_but_observe_each_destination_live() {
+    let disk = tempfile::tempdir().unwrap();
+    fs::create_dir(disk.path().join("bin")).unwrap();
+    let (mut connection, worker) = fixture(disk.path().to_owned(), Response::Confirm);
+    let mut files = Files(&mut connection);
+    let mut dirs = BTreeSet::new();
+    let dest = "/bin/tool&@qa_kit_1.0.0";
+    assert_eq!(
+        files.prepare_backup(dest, &mut dirs).unwrap(),
+        Node::Missing
+    );
+    fs::write(disk.path().join(&dest[1..]), b"previous backup").unwrap();
+    assert_eq!(files.prepare_backup(dest, &mut dirs).unwrap(), Node::Leaf);
+    assert!(files.prepare_backup("/bin/../secret", &mut dirs).is_err());
+    drop(connection);
+    assert_eq!(worker.join().unwrap(), 1);
 }
 
 #[test]

@@ -11,7 +11,7 @@ use super::{
 };
 use crate::approval::RecordMismatchNotice;
 use crate::commands::{
-    device::Connection,
+    device::{ftp_read_error, Connection, Entry},
     device_config::Endpoint,
     download::payload::{host_file_mode, Payload},
 };
@@ -385,14 +385,17 @@ fn mode_of(entry: &crate::commands::device::Entry, path: &str) -> Result<u32, Fa
 }
 
 fn copy_file(lease: &mut Lease, from: &str, to: &str) -> Result<(), Failure> {
-    let failed = || Failure::Unconfirmed(format!("未能复制设备文件：{from}"));
     let entry = Files(&mut lease.connection)
-        .entry(from)
-        .map_err(|_| failed())?
+        .entry(from)?
         .filter(|entry| entry.leaf)
         .ok_or_else(|| Failure::Rejected(format!("设备文件不存在：{from}")))?;
-    let size = size_of(&entry, from)?;
-    let mode = mode_of(&entry, from)?;
+    copy_entry(lease, from, to, &entry)
+}
+
+fn copy_entry(lease: &mut Lease, from: &str, to: &str, entry: &Entry) -> Result<(), Failure> {
+    let failed = || Failure::Unconfirmed(format!("未能复制设备文件：{from}"));
+    let size = size_of(entry, from)?;
+    let mode = mode_of(entry, from)?;
     let mut spool = tempfile::tempfile().map_err(|_| rejected("无法创建设备拷贝缓冲文件"))?;
     let count = match &mut lease.connection {
         Connection::Sylix(ftp) => {
@@ -402,7 +405,7 @@ fn copy_file(lease: &mut Lease, from: &str, to: &str) -> Result<(), Failure> {
                 io::copy(&mut source.take(size + 1), &mut spool)
                     .map_err(suppaftp::FtpError::ConnectionError)
             })
-            .map_err(|_| failed())?
+            .map_err(|err| Failure::Unconfirmed(ftp_read_error("RETR", from, err)))?
         }
         Connection::Linux(ssh, io) => io
             .read_regular(ssh, from, size, Some(mode), |source| {
@@ -424,6 +427,7 @@ fn backup_files(
     has_tar: bool,
 ) -> Result<Vec<(String, String, String)>, Failure> {
     let mut backups = Vec::new();
+    let mut prepared_dirs = BTreeSet::new();
     for (item, old) in items.iter().zip(current) {
         let Some(old) = old else { continue };
         let spec = format!("@{}_{}_{}", old.namespace, old.name, old.version);
@@ -433,16 +437,14 @@ fn backup_files(
         );
         for file in &old.files {
             let backup = format!("/tmp/.amr/backups{file}&{spec}");
-            if Files(&mut lease.connection).inspect(&backup)? != Node::Missing {
+            if Files(&mut lease.connection).prepare_backup(&backup, &mut prepared_dirs)?
+                != Node::Missing
+            {
                 backups.push((backup, file.clone(), target.clone()));
                 continue;
             }
-            if let Some((parent, _)) = backup.rsplit_once('/') {
-                let mut created = Vec::new();
-                Files(&mut lease.connection).ensure_directory(parent, 0o777, &mut created)?;
-            }
-            let copied = match Files(&mut lease.connection).entry(file) {
-                Ok(Some(entry)) if entry.leaf => match &lease.connection {
+            let copied = match Files(&mut lease.connection).entry(file)? {
+                Some(entry) if entry.leaf => match &lease.connection {
                     Connection::Linux(ssh, io) if !has_tar => io
                         .copy_backup(
                             ssh,
@@ -452,10 +454,9 @@ fn backup_files(
                             mode_of(&entry, file)?,
                         )
                         .map_err(Failure::from),
-                    _ => copy_file(lease, file, &backup),
+                    _ => copy_entry(lease, file, &backup, &entry),
                 },
-                Ok(_) => Err(Failure::Rejected(format!("设备文件不存在：{file}"))),
-                Err(error) => Err(error),
+                _ => Err(Failure::Rejected(format!("设备文件不存在：{file}"))),
             };
             if let Err(error) = copied {
                 if !matches!(error, Failure::Rejected(_)) {
@@ -641,30 +642,48 @@ pub(super) fn execute_on(
         report,
         &mut progress,
     );
-    let mut restore_error = None;
-    if outcome.is_err() && progress.published {
-        if let Err(error) = restore(
+    let restored = if outcome.is_err() && progress.published {
+        restore(
             &mut lease,
             &items,
             &progress.registry,
             &progress.cleaned,
             progress.renamed,
             &progress.backups,
-        ) {
-            restore_error = Some(error);
-        }
-    }
+        )
+    } else {
+        Ok(())
+    };
     let cleaned = if bootstrap {
         Ok(())
     } else {
         report(InstallPhase::Cleanup);
         cleanup(&mut lease, &tmp)
     };
-    let released = lease.release();
-    cleaned?;
-    released?;
-    if let Some(error) = restore_error {
-        return Err(error);
+    finish_install(outcome, restored, cleaned, lease.release())
+}
+
+fn finish_install<T>(
+    mut outcome: Result<T, Failure>,
+    restored: Result<(), Failure>,
+    cleaned: Result<(), Failure>,
+    released: Result<(), Failure>,
+) -> Result<T, Failure> {
+    let reason = |error| match error {
+        Failure::Rejected(text) | Failure::Unconfirmed(text) => text,
+    };
+    for (stage, result) in [
+        ("回滚", restored),
+        ("清理", cleaned),
+        ("释放安装锁", released),
+    ] {
+        if let Err(error) = result {
+            let detail = format!("{stage}失败：{}", reason(error));
+            outcome = Err(Failure::Unconfirmed(match outcome {
+                Err(first) => format!("{}；{detail}", reason(first)),
+                Ok(_) => detail,
+            }));
+        }
     }
     outcome
 }
@@ -902,4 +921,29 @@ fn install(
     report(InstallPhase::Flush);
     lease.sync()?;
     Ok(plan.retained())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_failure_does_not_mask_the_failed_transfer_or_allow_more_installs() {
+        let result = finish_install::<()>(
+            Err(Failure::Unconfirmed("RETR /usr/local/bin/tool 超时".into())),
+            Ok(()),
+            Err(rejected("LIST /tmp 失败")),
+            Ok(()),
+        );
+        assert_eq!(
+            result,
+            Err(Failure::Unconfirmed(
+                "RETR /usr/local/bin/tool 超时；清理失败：LIST /tmp 失败".into()
+            ))
+        );
+        assert!(matches!(
+            finish_install(Ok(()), Ok(()), Err(rejected("LIST /tmp 失败")), Ok(())),
+            Err(Failure::Unconfirmed(_))
+        ));
+    }
 }

@@ -1,6 +1,6 @@
 use super::transaction::{Failure, Node, Store};
-use crate::commands::device::Connection;
-use std::path::Path;
+use crate::commands::device::{Connection, Entry};
+use std::{collections::BTreeSet, path::Path};
 use suppaftp::{FtpError, Status};
 mod staging;
 #[cfg(test)]
@@ -131,21 +131,23 @@ impl Files<'_> {
         }
     }
 
-    pub(super) fn entry(
-        &mut self,
-        path: &str,
-    ) -> Result<Option<crate::commands::device::Entry>, Failure> {
+    fn child(&mut self, parent: &str, name: &str) -> Result<Option<Entry>, Failure> {
+        let entries = self.0.entries(parent).map_err(Failure::Rejected)?;
+        let mut matches = entries.into_iter().filter(|v| v.name == name);
+        let entry = matches.next();
+        if matches.next().is_some() {
+            return Err(Failure::Rejected("设备目录条目不唯一".into()));
+        }
+        Ok(entry)
+    }
+
+    pub(super) fn entry(&mut self, path: &str) -> Result<Option<Entry>, Failure> {
         let mut parts = components(path)?.peekable();
         let mut parent = String::from("/");
         while let Some(name) = parts.next() {
-            let entries = self.0.entries(&parent).map_err(Failure::Rejected)?;
-            let mut matches = entries.into_iter().filter(|v| v.name == name);
-            let Some(entry) = matches.next() else {
+            let Some(entry) = self.child(&parent, name)? else {
                 return Ok(None);
             };
-            if matches.next().is_some() {
-                return Err(Failure::Rejected("设备目录条目不唯一".into()));
-            }
             if parts.peek().is_none() {
                 return Ok(Some(entry));
             }
@@ -155,6 +157,20 @@ impl Files<'_> {
             parent.push_str(name);
         }
         Err(Failure::Rejected("设备路径缺少条目".into()))
+    }
+
+    pub(super) fn prepare_backup(
+        &mut self,
+        path: &str,
+        prepared_dirs: &mut BTreeSet<String>,
+    ) -> Result<Node, Failure> {
+        let _ = components(path)?;
+        let (parent, name) = path.rsplit_once('/').unwrap();
+        if !prepared_dirs.contains(parent) {
+            self.ensure_directory(parent, 0o777, &mut Vec::new())?;
+            prepared_dirs.insert(parent.to_owned());
+        }
+        node(self.child(parent, name)?)
     }
 }
 
@@ -185,14 +201,18 @@ impl Files<'_> {
     }
 }
 
+fn node(entry: Option<Entry>) -> Result<Node, Failure> {
+    match entry {
+        None => Ok(Node::Missing),
+        Some(e) if e.directory => Ok(Node::Directory),
+        Some(e) if e.leaf => Ok(Node::Leaf),
+        _ => Err(Failure::Rejected("拒绝修改特殊设备节点".into())),
+    }
+}
+
 impl Store for Files<'_> {
     fn inspect(&mut self, path: &str) -> Result<Node, Failure> {
-        match self.entry(path)? {
-            None => Ok(Node::Missing),
-            Some(e) if e.directory => Ok(Node::Directory),
-            Some(e) if e.leaf => Ok(Node::Leaf),
-            _ => Err(Failure::Rejected("拒绝修改特殊设备节点".into())),
-        }
+        node(self.entry(path)?)
     }
 
     fn rename_new(&mut self, from: &str, to: &str) -> Result<(), Failure> {

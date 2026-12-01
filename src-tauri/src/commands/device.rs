@@ -121,6 +121,23 @@ pub(super) struct Entry {
     modified: SystemTime,
 }
 
+pub(super) fn ftp_read_error(command: &str, path: &str, error: FtpError) -> String {
+    let reason = match error {
+        FtpError::UnexpectedResponse(reply) => format!("服务器返回 {}", reply.status.code()),
+        FtpError::ConnectionError(ref err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) =>
+        {
+            "连接超时".into()
+        }
+        FtpError::ConnectionError(err) => err.to_string(),
+        _ => "响应格式无效".into(),
+    };
+    format!("设备 FTP {command} {path} 失败：{reason}")
+}
+
 fn ftp_mode(word: &str) -> Option<u32> {
     let [_, bits @ ..] = word.as_bytes() else {
         return None;
@@ -210,7 +227,7 @@ impl Connection {
         let entries: Vec<Entry> = match self {
             Self::Sylix(ftp) => ftp
                 .list(Some(path))
-                .map_err(|_| "无法读取设备 FTP 目录")?
+                .map_err(|error| ftp_read_error("LIST", path, error))?
                 .into_iter()
                 .filter(|s| !s.trim().is_empty() && !s.starts_with("total "))
                 .map(|line| {
