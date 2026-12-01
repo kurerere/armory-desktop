@@ -6,11 +6,12 @@ import type { InstalledPackage, PackageTarget, RemoteDevice, RepoEntry, SearchRe
 export type UpgradeCheck =
   | { kind: "available"; target: PackageTarget; version: string }
   | { kind: "latest" }
+  | { kind: "ahead"; version: string }
+  | { kind: "notListed" }
   | { kind: "unavailable"; reason: string }
 
-function createUpgradeQuery(current: RepoEntry | undefined) {
-  const repo = current && { ...current }
-  const versions = new Map<string, Promise<{ version: string; semver: SemVersion }>>()
+export function createUpgradeQuery(repo: RepoEntry | undefined) {
+  const versions = new Map<string, Promise<{ version: string; semver: SemVersion } | null>>()
   const waiting: (() => void)[] = []
   let active = 0
   let disposed = false
@@ -27,6 +28,7 @@ function createUpgradeQuery(current: RepoEntry | undefined) {
     if (disposed) throw new Error("升级查询已结束")
     try {
       const version = await latestInstallableVersion(repo, namespace, name)
+      if (version === null) return null
       const semver = parseSemVersion(version)
       if (!semver) throw new Error("latest 标签未指向有效的 SemVer 版本")
       return { version, semver }
@@ -39,7 +41,7 @@ function createUpgradeQuery(current: RepoEntry | undefined) {
 
   return async ({ namespace: scope, name, version: installedVersion }: InstalledPackage): Promise<UpgradeCheck> => {
     if (disposed) return { kind: "unavailable", reason: "升级查询已结束" }
-    if (!repo) return { kind: "unavailable", reason: "未配置当前镜像源" }
+    if (!repo) return { kind: "unavailable", reason: "请选择可用的更新源" }
     const installed = parseSemVersion(installedVersion)
     if (!installed) return { kind: "unavailable", reason: "已装版本不是有效的 SemVer 版本" }
     const namespace = scope || "global"
@@ -50,13 +52,12 @@ function createUpgradeQuery(current: RepoEntry | undefined) {
       versions.set(key, request)
     }
     try {
-      const { version, semver } = await request
+      const release = await request
       if (disposed) return { kind: "unavailable", reason: "升级查询已结束" }
+      if (!release) return { kind: "notListed" }
+      const { version, semver } = release
       const order = compareSemVersions(semver, installed)
-      if (order < 0) {
-        if (versions.get(key) === request) versions.delete(key)
-        return { kind: "unavailable", reason: `镜像版本 ${version} 低于已装版本 ${installedVersion}` }
-      }
+      if (order < 0) return { kind: "ahead", version }
       if (!order) return { kind: "latest" }
       const target = { repoAlias: repo.alias, repoUrl: repo.url, spec: formatPackageSpec({ namespace, name, version }) }
       return { kind: "available", target, version }
@@ -77,7 +78,7 @@ export function createDevicePackageQueries(repos: RepoEntry[], catalog: () => Se
   const mirrors = [...repos].sort((a, b) => Number(b.current) - Number(a.current))
 
   return {
-    upgrade: createUpgradeQuery(repos.find((repo) => repo.current)),
+    mirrors,
     invalidateInventory(device: RemoteDevice) {
       inventories.delete(device)
     },

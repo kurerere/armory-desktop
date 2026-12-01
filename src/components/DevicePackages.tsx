@@ -4,9 +4,11 @@ import {
 } from "@ui-sdk/solid/alert-dialog"
 import { Button } from "@ui-sdk/solid/button"
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/solid/checkbox"
+import { Field, FieldLabel } from "@ui-sdk/solid/field"
+import { Select, SelectContent, SelectItem, SelectItemIndicator, SelectTrigger, SelectValue } from "@ui-sdk/solid/select"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { formatPackageSpec, uninstallPackage, uninstallPackageSelection } from "../lib/armory-api"
-import { withoutRemovedPackages, type DevicePackageQueries, type UpgradeCheck } from "../lib/device-package-queries"
+import { createUpgradeQuery, withoutRemovedPackages, type DevicePackageQueries, type UpgradeCheck } from "../lib/device-package-queries"
 import type { DeviceUpgrades } from "../lib/device-upgrades"
 import type { InstalledPackage, RemoteDevice, RemovalOutcome, RemovalReceipt, UninstallPhase } from "../lib/types"
 import { IconAction } from "./IconAction"
@@ -55,6 +57,31 @@ export function DevicePackages(props: DevicePackagesProps) {
 }
 
 function DeviceInventory(props: DevicePackagesProps) {
+  const storageKey = `armory-update-source:${JSON.stringify([props.device.alias, props.device.url])}`
+  let saved: string | null = null
+  try { saved = localStorage.getItem(storageKey) } catch { /* Storage may be unavailable in a restricted WebView. */ }
+  const [choice, setChoice] = createSignal(saved ?? "default")
+  const [storageError, setStorageError] = createSignal(false)
+  const sources = createMemo(() => props.queries.mirrors.map((repo) => ({
+    value: JSON.stringify([repo.alias, repo.url]), label: repo.alias, repo,
+  })))
+  const defaultSource = () => props.queries.mirrors.find((repo) => repo.current)
+  const source = createMemo(() => choice() === "default" ? defaultSource() : sources().find((s) => s.value === choice())?.repo)
+  const options = createMemo(() => [
+    { value: "default", label: defaultSource() ? `跟随默认 · ${defaultSource()!.alias}` : "跟随默认" },
+    ...sources(),
+    ...(!source() && choice() !== "default" ? [{ value: choice(), label: "原更新源不可用" }] : []),
+  ])
+  const upgradeQuery = createMemo(() => createUpgradeQuery(source()))
+  function chooseSource(value: string | null) {
+    if (!value || props.upgrades.busy(props.device) || (value !== "default" && !sources().some((s) => s.value === value))) return
+    setChoice(value)
+    try {
+      if (value === "default") localStorage.removeItem(storageKey)
+      else localStorage.setItem(storageKey, value)
+      setStorageError(false)
+    } catch { setStorageError(true) }
+  }
   const [inventory, setInventory] = createSignal<Inventory>({ status: "loading" })
   const inventoryStatus = createMemo(() => inventory().status)
   const packages = createMemo(() => {
@@ -260,7 +287,7 @@ function DeviceInventory(props: DevicePackagesProps) {
     const [attempt, retry] = createSignal(0)
     const [check, setCheck] = createSignal<UpgradeCheck | { kind: "waiting" | "checking" }>({ kind: "waiting" })
     const [description, setDescription] = createSignal(row.pkg.description ?? undefined)
-    const operation = () => props.upgrades.state(props.device, row.pkg)
+    const operation = () => props.upgrades.state(props.device, row.pkg, source() ?? null)
     const upgradeBlocked = () => Boolean(plan()) || props.upgrades.busy(props.device)
     let observed: Element | undefined
     onCleanup(() => {
@@ -284,11 +311,11 @@ function DeviceInventory(props: DevicePackagesProps) {
       }
       return () => { current = false }
     })
-    createEffect(() => visible() && { pkg: row.pkg, queries: props.queries, attempt: attempt() }, (query) => {
+    createEffect(() => visible() && { pkg: row.pkg, upgrade: upgradeQuery(), attempt: attempt() }, (query) => {
       if (!query) return
       let current = true
       setCheck({ kind: "checking" })
-      void query.queries.upgrade(query.pkg).then((result) => {
+      void query.upgrade(query.pkg).then((result) => {
         if (current) setCheck(result)
       }, (reason: unknown) => {
         if (current) setCheck({ kind: "unavailable", reason: errorMessage(reason) })
@@ -304,12 +331,15 @@ function DeviceInventory(props: DevicePackagesProps) {
         return <Button class="inventory-slot inventory-checking" disabled aria-busy="true"
           aria-label={`${label}：${rowSpec()}`} title={label}><DownloadIcon size={12} /><SpinnerIcon size={24} /></Button>
       }
-      if (result.kind === "waiting") return <span class="inventory-slot" />
+      if (result.kind === "waiting" || !source() || result.kind === "ahead" || result.kind === "notListed") return <span class="inventory-slot" />
       if (result.kind === "available") {
         const label = `${state.kind === "error" ? "重试升级" : "升级"} ${rowSpec()} 至 v${result.version}`
         return <Button class="inventory-slot inventory-upgrade" disabled={upgradeBlocked()} aria-label={label}
           title={label} onClick={() => {
-            if (!upgradeBlocked()) props.upgrades.request(props.device, row.pkg, result)
+            const mirror = source()
+            if (!upgradeBlocked() && mirror?.alias === result.target.repoAlias && mirror.url === result.target.repoUrl) {
+              props.upgrades.request(props.device, row.pkg, result)
+            }
           }}><UpgradeIcon /></Button>
       }
       if (result.kind === "latest" && state.kind !== "error") {
@@ -334,7 +364,11 @@ function DeviceInventory(props: DevicePackagesProps) {
       const result = check()
       return <>
         <Show when={description()?.trim()}>{(text) => <span>{text()}</span>}</Show>
-        <Show when={result.kind === "unavailable" && result.reason}>
+        <Show when={result.kind === "ahead" && result.version}>
+          {(version) => <span title={`更新源版本 v${version()}`}>已领先 · 源版本 v{version()}</span>}
+        </Show>
+        <Show when={result.kind === "notListed"}><span>此源未收录</span></Show>
+        <Show when={source() && result.kind === "unavailable" && result.reason}>
           {(reason) => <span class="inventory-unavailable">无法检测版本：{reason()}</span>}
         </Show>
       </>
@@ -413,6 +447,18 @@ function DeviceInventory(props: DevicePackagesProps) {
 
   return (
     <div class="device-inventory" ref={inventoryStart} tabindex={-1}>
+      <Field class="flex min-w-0 max-w-[19rem] flex-row items-center gap-2 pb-2">
+        <FieldLabel class="shrink-0 text-[12px] text-[var(--fg-secondary)]">更新源</FieldLabel>
+        <Select items={options()} value={choice()} disabled={props.upgrades.busy(props.device)} onValueChange={chooseSource}>
+          <SelectTrigger class="min-w-0 max-w-full" title={source()?.url}><SelectValue class="truncate" /></SelectTrigger>
+          <SelectContent>
+            <For each={options()} keyed={(item) => item.value}>{(item) =>
+              <SelectItem value={item().value}>{item().label}<SelectItemIndicator /></SelectItem>
+            }</For>
+          </SelectContent>
+        </Select>
+      </Field>
+      <Show when={storageError()}><div role="alert">未能保存更新源，本次选择仅在当前清单生效</div></Show>
       {renderInventory()}
       <AlertDialog open={Boolean(plan())} onOpenChange={(open) => { if (!open && !inFlight) setPlan(null) }}>
         <AlertDialogBackdrop />

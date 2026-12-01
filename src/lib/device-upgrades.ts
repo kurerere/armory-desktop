@@ -2,7 +2,7 @@ import { createSignal } from "solid-js"
 import { formatPackageSpec, installPackages, isTauriRuntime, listInstalledPackages } from "./armory-api"
 import type { UpgradeCheck } from "./device-package-queries"
 import { archiveBytes, taskDetail } from "./install-progress"
-import type { InstalledPackage, InstallTaskResult, OperationApprovalHandler, PackageTarget, RemoteDevice } from "./types"
+import type { InstalledPackage, InstallTaskResult, OperationApprovalHandler, PackageTarget, RemoteDevice, RepoEntry } from "./types"
 
 type Plan = Readonly<{
   device: Readonly<RemoteDevice>
@@ -20,7 +20,7 @@ type State =
 function deviceSlot() {
   return {
     active: null as Plan | null,
-    rows: createSignal<Record<string, State>>({}),
+    rows: createSignal<Record<string, { state: State; target: PackageTarget }>>({}),
     revision: createSignal(0),
   }
 }
@@ -59,8 +59,9 @@ export function createDeviceUpgrades(
     if (entry.active) return
     const from = formatPackageSpec(pkg)
     function report(state: State) {
+      const row = { state, target }
       entry.rows[1]((rows) => ({
-        ...rows, [from]: state, ...(state.kind !== "running" ? { [target.spec]: state } : {}),
+        ...rows, [from]: row, ...(state.kind !== "running" ? { [target.spec]: row } : {}),
       }))
     }
     if (!isCurrent(device, target) || !version || target.spec !== formatPackageSpec({ ...pkg, version })) {
@@ -138,11 +139,13 @@ export function createDeviceUpgrades(
 
   return {
     request, plan, cancel, confirm,
-    state(device: RemoteDevice, pkg: InstalledPackage): State {
-      return slot(device).rows[0]()[formatPackageSpec(pkg)] ?? { kind: "idle" }
+    state(device: RemoteDevice, pkg: InstalledPackage, source?: RepoEntry | null): State {
+      const row = slot(device).rows[0]()[formatPackageSpec(pkg)]
+      return row && (source === undefined || (source?.alias === row.target.repoAlias && source.url === row.target.repoUrl))
+        ? row.state : { kind: "idle" }
     },
     busy(device: RemoteDevice) {
-      return Object.values(slot(device).rows[0]()).some((state) => state.kind === "running")
+      return Object.values(slot(device).rows[0]()).some(({ state }) => state.kind === "running")
     },
     revision: (device: RemoteDevice) => slot(device).revision[0](),
   }

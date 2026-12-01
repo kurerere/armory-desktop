@@ -1,7 +1,7 @@
 import { createRoot } from "solid-js"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { listRemoteDevices, listRepos, resetBrowserFallbackState } from "./armory-api"
-import { createDevicePackageQueries } from "./device-package-queries"
+import { createDevicePackageQueries, createUpgradeQuery } from "./device-package-queries"
 import type { RepoEntry } from "./types"
 
 const { invoke, isTauri } = vi.hoisted(() => ({ invoke: vi.fn(), isTauri: vi.fn() }))
@@ -11,7 +11,9 @@ const repo = { alias: "main", url: "https://main.example.test", current: true, h
 const other = { ...repo, alias: "spare", url: "https://spare.example.test", current: false }
 const pkg = { namespace: "qa", name: "kit", version: "1.0.0" }
 const device = { alias: "board", url: "remote://board.test", active: true, platform: null, arch: null }
-const queries = (repos: RepoEntry[] = [other, repo]) => createDevicePackageQueries(repos, () => null)
+const queries = (repos: RepoEntry[] = [other, repo]) => ({
+  ...createDevicePackageQueries(repos, () => null), upgrade: createUpgradeQuery(repos.find((r) => r.current)),
+})
 
 beforeEach(() => {
   invoke.mockReset()
@@ -50,8 +52,8 @@ test.each([
   ["1.0.0-1", "1.0.0-alpha", "available"],
   ["1.0.0-beta.2", "1.0.0-beta.11", "available"],
   ["1.0.0-rc.1", "1.0.0", "available"],
-  ["1.0.0", "1.0.0-rc.1", "unavailable"],
-  ["2.0.0", "1.12.0", "unavailable"],
+  ["1.0.0", "1.0.0-rc.1", "ahead"],
+  ["2.0.0", "1.12.0", "ahead"],
   ["1.0.0+local", "1.0.0+remote", "latest"],
   ["1.0.0-alpha+local", "1.0.0-alpha+remote", "latest"],
   ["01.0.0", "1.0.0", "unavailable"],
@@ -123,7 +125,7 @@ test("the offline demo has one real upgrade candidate and never contacts a mirro
     target: { repoAlias: mirror.alias, repoUrl: mirror.url, spec: "@sylixos-middleware/libfftw3@3.3.11" },
   })
   await expect(q.upgrade(installed.find((entry) => entry.name === "vsoa-core")!)).resolves.toEqual({ kind: "latest" })
-  await expect(q.upgrade({ ...fft, namespace: "another" })).resolves.toMatchObject({ kind: "unavailable" })
+  await expect(q.upgrade({ ...fft, namespace: "another" })).resolves.toEqual({ kind: "notListed" })
   await expect(q.upgrade({ namespace: "armory", name: "diagnostic-archive", version: "2.0.4" }))
     .resolves.toMatchObject({ kind: "unavailable" })
   await expect(queries([{ ...mirror, url: other.url }]).upgrade(fft)).resolves.toMatchObject({ kind: "unavailable" })

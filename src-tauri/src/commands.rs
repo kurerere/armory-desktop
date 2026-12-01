@@ -655,7 +655,7 @@ pub async fn get_latest_installable_version(
     expected_url: String,
     namespace: String,
     name: String,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let _permit = state
         .catalog_checks
         .acquire()

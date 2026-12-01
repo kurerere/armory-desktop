@@ -1615,6 +1615,56 @@ describe("Armory Desktop", () => {
     expect(inventory.mock.calls.map(([alias]) => alias)).toEqual(["sylix-demo-01", "sylix-demo-01"])
   })
 
+  test("pins an update source to one device without rereading its inventory or changing the default", async () => {
+    const user = userEvent.setup()
+    const inventory = vi.spyOn(armoryApi, "listInstalledPackages")
+    const late = Promise.withResolvers<string>()
+    vi.spyOn(armoryApi, "latestInstallableVersion").mockImplementation(async (repo, _namespace, name) => {
+      if (repo.alias === "internal") return name === "vsoa-core" ? "2.0.0" : null
+      return name === "vsoa-core" ? late.promise : "3.3.9"
+    })
+    const app = render(() => <App />)
+    const openDevices = () => user.click(screen.getByRole("button", { name: "设备配置" }))
+    const open = async (alias: string) => {
+      await user.click(await screen.findByRole("button", { name: `${alias} 已安装软件包` }))
+      return within(screen.getByRole("region", { name: `设备 ${alias}` }))
+    }
+    await openDevices()
+    const board = await open("sylix-demo-01")
+    expect(await board.findByText("已领先 · 源版本 v3.3.9")).toBeTruthy()
+    await user.click(board.getByRole("combobox", { name: "更新源" }))
+    await user.click(await screen.findByRole("option", { name: "internal" }))
+    const upgrade = await board.findByRole("button", { name: "升级 @sylixos/vsoa-core@1.4.2 至 v2.0.0" })
+    expect(await board.findByText("此源未收录")).toBeTruthy()
+    expect(inventory).toHaveBeenCalledTimes(1)
+    late.resolve("1.4.2")
+    const second = await open("sylix-demo-02")
+    expect(await second.findByRole("img", { name: "@sylixos/vsoa-core@1.4.2 已是最新版" })).toBeTruthy()
+    await user.click(upgrade)
+    const confirm = within(await screen.findByRole("alertdialog", { name: "升级软件包" }))
+    expect(confirm.getByText("镜像源：internal · https://internal.example.test")).toBeTruthy()
+    await user.click(confirm.getByRole("button", { name: "取消" }))
+    app.unmount()
+    const reopened = render(() => <App />)
+    await openDevices()
+    const restored = await open("sylix-demo-01")
+    expect(await restored.findByRole("button", { name: "升级 @sylixos/vsoa-core@1.4.2 至 v2.0.0" })).toBeTruthy()
+    expect((await listRepos()).find((repo) => repo.current)?.alias).toBe("default")
+    const key = "armory-desktop-fallback-state-v1"
+    const state = JSON.parse(localStorage.getItem(key)!)
+    state.repos.find((repo: RepoEntry) => repo.alias === "internal").url = "https://replacement.example.test"
+    localStorage.setItem(key, JSON.stringify(state))
+    reopened.unmount()
+    render(() => <App />)
+    await openDevices()
+    const changed = await open("sylix-demo-01")
+    await waitFor(() => expect(changed.getByRole("combobox", { name: "更新源" }).textContent).toContain("原更新源不可用"))
+    expect(changed.queryByRole("button", { name: /^升级 / })).toBeNull()
+    await user.click(changed.getByRole("combobox", { name: "更新源" }))
+    await user.click(await screen.findByRole("option", { name: "跟随默认 · default" }))
+    expect(await changed.findByText("已领先 · 源版本 v3.3.9")).toBeTruthy()
+  })
+
   test("can leave devices while probes and inventory are pending and ignores the old result", async () => {
     const user = userEvent.setup()
     vi.spyOn(armoryApi, "probeTelnetPort").mockImplementation(() => new Promise(() => {}))

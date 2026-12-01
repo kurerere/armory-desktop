@@ -86,13 +86,30 @@ pub(super) async fn fetch_optional<T: DeserializeOwned>(
 }
 
 pub(super) async fn release_info(request: ApiRequest) -> Result<Option<Value>, String> {
+    match lookup_release(request).await? {
+        ReleaseLookup::Published(pkg) => Ok(Some(pkg)),
+        ReleaseLookup::MissingArchitecture => Ok(None),
+        ReleaseLookup::MissingPackage => Err("镜像未收录该软件包".into()),
+    }
+}
+
+pub(super) enum ReleaseLookup {
+    Published(Value),
+    MissingArchitecture,
+    MissingPackage,
+}
+
+pub(super) async fn lookup_release(request: ApiRequest) -> Result<ReleaseLookup, String> {
     let envelope = fetch_envelope(request).await?;
     if envelope.status == 10021 {
-        return Ok(None);
+        return Ok(ReleaseLookup::MissingArchitecture);
+    }
+    if envelope.missing_package() {
+        return Ok(ReleaseLookup::MissingPackage);
     }
     envelope
         .success()?
-        .map(Some)
+        .map(ReleaseLookup::Published)
         .ok_or_else(|| "镜像未返回发布信息".into())
 }
 
@@ -274,13 +291,16 @@ pub(super) async fn send(request: ApiRequest, timeout: Duration) -> Result<Respo
 }
 
 impl Envelope {
+    fn missing_package(&self) -> bool {
+        self.status == -1
+            && self.msg.as_str().is_some_and(|m| {
+                m.starts_with("Package not Exist: ") || m.starts_with("软件包不存在：")
+            })
+    }
+
     fn success<T: DeserializeOwned>(self) -> Result<Option<T>, String> {
         if self.status != 200 {
-            if self.status == -1
-                && self.msg.as_str().is_some_and(|m| {
-                    m.starts_with("Package not Exist: ") || m.starts_with("软件包不存在：")
-                })
-            {
+            if self.missing_package() {
                 return Err("镜像未收录该软件包".into());
             }
             return Err(format!("镜像请求失败（状态 {}）", self.status));

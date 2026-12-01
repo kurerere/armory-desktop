@@ -856,17 +856,19 @@ export async function listInstalledPackages(alias: string, expectedUrl?: string)
   return previewInstalled(state, alias)
 }
 
-export async function latestInstallableVersion(repo: RepoEntry, namespace: string, name: string): Promise<string> {
+export async function latestInstallableVersion(repo: RepoEntry, namespace: string, name: string): Promise<string | null> {
   if (isTauriRuntime()) {
-    return invoke<string>("get_latest_installable_version", { repo: repo.alias, expectedUrl: repo.url, namespace, name })
+    return invoke<string | null>("get_latest_installable_version", { repo: repo.alias, expectedUrl: repo.url, namespace, name })
   }
   const state = loadFallbackState()
   if (!state.repos.some((entry) => entry.alias === repo.alias && entry.url === repo.url)) {
     throw new Error("镜像源已变化，请刷新后重试")
   }
-  const matches = state.packagesByRepo[repo.alias]?.filter((pkg) =>
-    (pkg.namespace || "global") === namespace && pkg.name === name && pkg.tags?.includes("latest"))
-  if (matches?.length !== 1) throw new Error("镜像未返回唯一的 latest 版本")
+  const family = state.packagesByRepo[repo.alias]?.filter((pkg) =>
+    (pkg.namespace || "global") === namespace && pkg.name === name)
+  if (!family?.length) return null
+  const matches = family.filter((pkg) => pkg.tags?.includes("latest"))
+  if (matches.length !== 1) throw new Error("镜像未返回唯一的 latest 版本")
   const [pkg] = matches
   if (!pkg.version) throw new Error("镜像未返回 latest 的精确版本")
   if (pkg.installable !== true) {

@@ -147,7 +147,8 @@ impl<'a> Spec<'a> {
         namespace: &str,
         name: &str,
         repo: &ConfiguredRepo,
-    ) -> Result<String, String> {
+    ) -> Result<Option<String>, String> {
+        use catalog::ReleaseLookup;
         if !valid_spec_component(namespace) || !valid_spec_component(name) {
             return Err("无效的制品标识".into());
         }
@@ -159,12 +160,15 @@ impl<'a> Spec<'a> {
         let mut query = spec.query();
         let route = "package/version/release/info";
         let request = catalog::get(repo, route, &query).await?;
-        let pkg = match catalog::release_info(request).await? {
-            Some(pkg) => pkg,
-            None => {
-                query.push(("arch", "noarch"));
-                catalog::fetch(catalog::get(repo, route, &query).await?).await?
-            }
+        let mut lookup = catalog::lookup_release(request).await?;
+        if matches!(lookup, ReleaseLookup::MissingArchitecture) {
+            query.push(("arch", "noarch"));
+            lookup = catalog::lookup_release(catalog::get(repo, route, &query).await?).await?;
+        }
+        let pkg = match lookup {
+            ReleaseLookup::MissingPackage => return Ok(None),
+            ReleaseLookup::MissingArchitecture => return Err("latest 版本没有可用发布".into()),
+            ReleaseLookup::Published(pkg) => pkg,
         };
         spec.check_package(&pkg)?;
         let versions = pkg["versions"].as_array().ok_or("镜像未返回版本清单")?;
@@ -195,6 +199,7 @@ impl<'a> Spec<'a> {
                 valid_spec_component(version) && semver::Version::parse(version).is_ok()
             })
             .map(str::to_owned)
+            .map(Some)
             .ok_or_else(|| "镜像未返回 latest 的精确版本".into())
     }
 
@@ -318,12 +323,47 @@ mod tests {
         };
         assert_eq!(
             Spec::latest_installable("qa", "kit", &repo).await.unwrap(),
-            "2.0.0-rc.1"
+            Some("2.0.0-rc.1".into())
         );
         let requests = requests.join().unwrap();
         let route = "GET /v1/package/version/release/info?namespace=qa&name=kit&version=latest";
         assert!(requests[0].starts_with(&format!("{route} HTTP/")));
         assert!(requests[1].starts_with(&format!("{route}&arch=noarch HTTP/")));
+    }
+
+    #[tokio::test]
+    async fn latest_absence_requires_an_explicit_missing_package_response() {
+        use crate::commands::catalog::tests::mirror;
+        let bodies = [
+            r#"{"status":-1,"msg":"Package not Exist: @qa/kit"}"#,
+            r#"{"status":-1,"msg":"denied"}"#,
+            r#"{"status":10021}"#,
+            r#"{"status":10021}"#,
+        ];
+        let (url, requests) = mirror(
+            bodies
+                .iter()
+                .map(|body| {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                })
+                .collect(),
+        );
+        let repo = ConfiguredRepo {
+            alias: None,
+            url,
+            token: None,
+            original_token: None,
+        };
+        assert_eq!(
+            Spec::latest_installable("qa", "kit", &repo).await.unwrap(),
+            None
+        );
+        assert!(Spec::latest_installable("qa", "kit", &repo).await.is_err());
+        assert!(Spec::latest_installable("qa", "kit", &repo).await.is_err());
+        assert_eq!(requests.join().unwrap().len(), 4);
     }
 
     #[tokio::test]
