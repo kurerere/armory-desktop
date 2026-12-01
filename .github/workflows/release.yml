@@ -113,6 +113,36 @@ jobs:
             exit 1
           fi
           pnpm tauri build --ci --config src-tauri/tauri.release.conf.json --target "$TARGET" --bundles "$BUNDLES" -- --locked
+      - name: Verify and launch the app from the macOS disk image
+        if: runner.os == 'macOS'
+        env:
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mount=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" src-tauri/target/"$TARGET"/release/bundle/dmg/*.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$mount/Armory Desktop.app"
+          exe="$app/Contents/MacOS/armory-desktop"
+          codesign --verify --deep --strict "$app"
+          otool -L "$exe" | awk '
+            NR == 1 { next }
+            $1 !~ /^\/(usr\/lib|System\/Library)\// {
+              print "Unexpected non-system library: " $0 > "/dev/stderr"; bad = 1
+            }
+            END { exit (bad || NR < 2) }
+          '
+          python3 - "$exe" <<'PY'
+          import subprocess, sys
+          with subprocess.Popen([sys.argv[1]]) as app:
+              try:
+                  code = app.wait(timeout=8)
+              except subprocess.TimeoutExpired:
+                  app.terminate()
+              else:
+                  sys.exit(f"App exited during startup (status {code})")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.platform }}
