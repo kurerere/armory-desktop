@@ -147,10 +147,24 @@ fn installed_specs(packages: &[InstalledPackage]) -> HashSet<String> {
 pub async fn list_installed_packages(
     state: tauri::State<'_, DesktopState>,
     alias: String,
+    expected_url: Option<String>,
 ) -> Result<Vec<InstalledPackage>, String> {
     let alias = validate_alias(&alias, "Remote")?;
     let _config = state.config_lock.read().await;
-    let snapshot = device::snapshot(&alias).await?;
+    let doc = crate::config::load().await?;
+    let endpoint = match expected_url {
+        Some(url) => device_config::selected_endpoint(
+            &doc,
+            &DeviceTarget {
+                alias: alias.clone(),
+                url,
+            },
+        )?,
+        None => device_config::endpoint(&doc, &alias)?,
+    };
+    let snapshot = tokio::task::spawn_blocking(move || device::Snapshot::read(&endpoint))
+        .await
+        .map_err(|_| "读取设备状态任务中断")??;
     let _ = device_config::remember_profile(&alias, &snapshot.platform, &snapshot.arch).await;
     Ok(snapshot.installed)
 }
@@ -230,6 +244,7 @@ pub(crate) struct BatchInstallRequest {
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct InstallOptions {
     reinstall_same_version: bool,
+    upgrade_from: Option<String>,
     force_upgrade: bool,
     force: bool,
     ignore_scripts: bool,
@@ -631,6 +646,23 @@ pub async fn get_package_info(
         .map_err(|e| e.to_string())?;
     let mirror = mirror_snapshot(&state, &repo, &expected_url).await?;
     spec.info(&mirror).await
+}
+
+#[tauri::command]
+pub async fn get_latest_installable_version(
+    state: tauri::State<'_, DesktopState>,
+    repo: String,
+    expected_url: String,
+    namespace: String,
+    name: String,
+) -> Result<String, String> {
+    let _permit = state
+        .catalog_checks
+        .acquire()
+        .await
+        .map_err(|e| e.to_string())?;
+    let mirror = mirror_snapshot(&state, &repo, &expected_url).await?;
+    metadata::Spec::latest_installable(&namespace, &name, &mirror).await
 }
 
 impl PackageTarget {

@@ -292,8 +292,7 @@ try {
             if ('old-dependents' -notin $events -or @($events | Where-Object { $_ -cne 'old-dependents' }).Count) { throw 'Expected only old-version dependents requests, no release lookup or payload' }
             if ((Test-Path -LiteralPath $env:ARMORY_FIXTURE_CLOCK) -or (Compare-Object $initial @(Device-State))) { throw 'Upgrade changed the device or downloaded before confirmation' }
         }
-        function Show-UpgradePrompt {
-            Activate (Wait-Value { $b=Named '开始安装 (1)'; if ($b -and $b.Current.IsEnabled) { $b } })
+        function Assert-UpgradePrompt {
             $null = Wait-Value { Named '升级已安装的软件包？' }
             $null = Wait-Value { Named '@qa/consumer@2.0.0' }
             $unexpected = $root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) |
@@ -301,15 +300,23 @@ try {
             if ($unexpected) { throw 'Upgrade listed a dependent version not installed on the device' }
             Assert-NoUpgradeWrites
         }
-        Show-UpgradePrompt
+        Activate (Wait-Value { $b=Named '开始安装 (1)'; if ($b -and $b.Current.IsEnabled) { $b } })
+        Assert-UpgradePrompt
         Save-Window upgrade-dependents
         Activate (Wait-Value { Named '取消安装' })
         Close-InstallResult
         Assert-NoUpgradeWrites
-        Open-StageInstall
-        Show-UpgradePrompt
+        Activate (Wait-Value { Named '设备配置' })
+        Activate (Wait-Value { Named 'fixture-board 已安装软件包' })
+        $upgradeRow = '升级 @qa/stage@0.9.0 至 v1.0.0'
+        Activate (Wait-Value { Named $upgradeRow })
+        Activate (Wait-Value { Named '取消' })
+        Assert-NoUpgradeWrites
+        Activate (Wait-Value { Named $upgradeRow })
+        Activate (Wait-Value { Named '开始升级' })
+        Assert-UpgradePrompt
         Activate (Wait-Value { Named '确认升级' })
-        $null = Wait-Value { Named '已安装' }
+        $null = Wait-Value { Named '@qa/stage@1.0.0 已是最新版' }
         Assert-StageRegistration "$registry/stage@1.0.0/amr.json"
         $events = @(Get-Content -LiteralPath $env:ARMORY_UPGRADE_FIXTURE)
         if ('unexpected-old-request' -in $events -or 'payload' -notin $events -or !(Test-Path -LiteralPath $env:ARMORY_FIXTURE_CLOCK)) { throw 'Incorrect upgrade requests' }

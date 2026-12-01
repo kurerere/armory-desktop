@@ -4,13 +4,13 @@ import {
 } from "@ui-sdk/solid/alert-dialog"
 import { Button } from "@ui-sdk/solid/button"
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/solid/checkbox"
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { formatPackageSpec, uninstallPackage, uninstallPackageSelection } from "../lib/armory-api"
-import { withoutRemovedPackages, type DevicePackageQueries } from "../lib/device-package-queries"
+import { withoutRemovedPackages, type DevicePackageQueries, type UpgradeCheck } from "../lib/device-package-queries"
+import type { DeviceUpgrades } from "../lib/device-upgrades"
 import type { InstalledPackage, RemoteDevice, RemovalOutcome, RemovalReceipt, UninstallPhase } from "../lib/types"
 import { IconAction } from "./IconAction"
-import { TrashIcon } from "./Icons"
+import { DownloadIcon, LatestIcon, RefreshIcon, SpinnerIcon, TrashIcon, UpgradeIcon } from "./Icons"
 import { useOperationApproval } from "./OperationApprovalDialog"
 
 type Inventory =
@@ -19,13 +19,14 @@ type Inventory =
   | { status: "ready"; items: InstalledPackage[] }
 
 type DependencyWarning = Exclude<RemovalReceipt, { kind: "uninstalled" }>
-type DevicePackagesProps = { device: RemoteDevice; queries: DevicePackageQueries }
+type DevicePackagesProps = { device: RemoteDevice; queries: DevicePackageQueries; upgrades: DeviceUpgrades }
 type RemovalPlan = {
   device: RemoteDevice
   inventoryDevice: RemoteDevice
   queries: DevicePackageQueries
   items: InstalledPackage[]
   batch: boolean
+  scopeChoice?: InstalledPackage
 }
 type Removal =
   | { status: "ready" }
@@ -45,44 +46,24 @@ const uninstallStatus: Record<Extract<UninstallPhase, string> | "waiting", strin
   flush: "[7/7] 刷盘",
 }
 
-function groupPackages(items: InstalledPackage[]) {
-  const groups = new Map<string, Map<string, InstalledPackage[]>>()
-  for (const item of items) {
-    const namespace = item.namespace || "global"
-    let packages = groups.get(namespace)
-    if (!packages) groups.set(namespace, packages = new Map())
-    let versions = packages.get(item.name)
-    if (!versions) packages.set(item.name, versions = [])
-    versions.push(item)
-  }
-  return [...groups].map(([namespace, packages]) => ({ namespace, packages: [...packages] }))
-}
-
-function BranchArrow() {
-  return <svg aria-hidden="true" class="device-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none">
-    <path d="m6 4 4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-  </svg>
-}
+const inventoryRevisions = new WeakMap<RemoteDevice, { queries: DevicePackageQueries; revision: number }>()
 
 export function DevicePackages(props: DevicePackagesProps) {
   return <Show when={JSON.stringify([props.device.alias, props.device.url])} keyed>
-    {(_identity) => <DeviceInventory device={props.device} queries={props.queries} />}
+    {(_identity) => <DeviceInventory device={props.device} queries={props.queries} upgrades={props.upgrades} />}
   </Show>
 }
 
 function DeviceInventory(props: DevicePackagesProps) {
   const [inventory, setInventory] = createSignal<Inventory>({ status: "loading" })
   const inventoryStatus = createMemo(() => inventory().status)
-  const groups = createMemo(() => {
+  const packages = createMemo(() => {
     const state = inventory()
-    return state.status === "ready" ? groupPackages(state.items) : []
+    return state.status === "ready" ? state.items : []
   })
   const [revision, refresh] = createSignal(0)
   const [checked, setChecked] = createSignal(new Set<string>())
-  const installed = createMemo(() => {
-    const state = inventory()
-    return new Map(state.status === "ready" ? state.items.map((pkg) => [formatPackageSpec(pkg), pkg] as const) : [])
-  })
+  const installed = createMemo(() => new Map(packages().map((pkg) => [formatPackageSpec(pkg), pkg] as const)))
   const selectedItems = createMemo(() => [...checked()].flatMap((spec) => {
     const pkg = installed().get(spec)
     return pkg?.version ? [pkg] : []
@@ -138,8 +119,15 @@ function DeviceInventory(props: DevicePackagesProps) {
   }, { rootMargin: "160px 0px" })
   onCleanup(() => observer?.disconnect())
 
-  createEffect(() => ({ device: props.device, queries: props.queries, revision: revision() }), (query) => {
+  createEffect(() => ({
+    device: props.device, queries: props.queries, revision: revision(), upgradeRevision: props.upgrades.revision(props.device),
+  }), (query) => {
     let current = true
+    const last = inventoryRevisions.get(query.device)
+    if (query.upgradeRevision && (!last || query.queries !== last.queries || query.upgradeRevision !== last.revision)) {
+      query.queries.invalidateInventory(query.device)
+      inventoryRevisions.set(query.device, { queries: query.queries, revision: query.upgradeRevision })
+    }
     setInventory({ status: "loading" })
     void query.queries.inventory(query.device).then((items) => {
       if (current) setInventory({ status: "ready", items })
@@ -155,7 +143,7 @@ function DeviceInventory(props: DevicePackagesProps) {
   let inFlight = false
   onCleanup(() => { disposed = true })
   function openRemoval(items: InstalledPackage[], trigger: HTMLElement, batch = false) {
-    if (!items.length || inFlight) return
+    if (!items.length || inFlight || props.upgrades.busy(props.device)) return
     removeTrigger = trigger
     setRemoveError("")
     setRemoval({ status: "ready" })
@@ -163,9 +151,13 @@ function DeviceInventory(props: DevicePackagesProps) {
     setIgnoreScripts(false)
     setIndex(0)
     setSkipped(new Set<number>())
+    const item = items[0]
+    const hasOtherVersion = !batch && item.version && packages().some((pkg) =>
+      pkg.namespace === item.namespace && pkg.name === item.name && pkg.version !== item.version)
     setPlan({
       device: { ...props.device }, inventoryDevice: props.device, queries: props.queries,
       items: items.map((pkg) => ({ ...pkg })), batch,
+      scopeChoice: hasOtherVersion ? { ...item } : undefined,
     })
   }
 
@@ -199,7 +191,7 @@ function DeviceInventory(props: DevicePackagesProps) {
 
   async function confirmRemove(decision: "confirm" | "force" | "skip" = "confirm") {
     const run = plan()
-    if (!run || !isCurrent(run) || inFlight) return
+    if (!run || !isCurrent(run) || inFlight || props.upgrades.busy(props.device)) return
     let start = index()
     const force = forceRemove()
     const skipScripts = ignoreScripts()
@@ -262,10 +254,14 @@ function DeviceInventory(props: DevicePackagesProps) {
     }
   }
 
-  const branchState = new Map<string, boolean>()
-  function VersionRow(row: { pkg: InstalledPackage; nested?: true }) {
+  function VersionRow(row: { pkg: InstalledPackage }) {
     const rowSpec = () => formatPackageSpec(row.pkg)
+    const [visible, setVisible] = createSignal(false)
+    const [attempt, retry] = createSignal(0)
+    const [check, setCheck] = createSignal<UpgradeCheck | { kind: "waiting" | "checking" }>({ kind: "waiting" })
     const [description, setDescription] = createSignal(row.pkg.description ?? undefined)
+    const operation = () => props.upgrades.state(props.device, row.pkg)
+    const upgradeBlocked = () => Boolean(plan()) || props.upgrades.busy(props.device)
     let observed: Element | undefined
     onCleanup(() => {
       if (observed) {
@@ -273,16 +269,79 @@ function DeviceInventory(props: DevicePackagesProps) {
         observer?.unobserve(observed)
       }
     })
-    function loadDescription(el: Element) {
-      if (description()) return
-      const load = () => { void props.queries.description(row.pkg).then(setDescription) }
-      if (!observer) { load(); return }
+    function observe(el: Element) {
+      if (!observer) { setVisible(true); return }
       observed = el
-      pending.set(el, load)
+      pending.set(el, () => setVisible(true))
       observer.observe(el)
     }
+    createEffect(() => visible() && { pkg: row.pkg, queries: props.queries }, (query) => {
+      if (!query) return
+      let current = true
+      setDescription(query.pkg.description ?? undefined)
+      if (!query.pkg.description) {
+        void query.queries.description(query.pkg).then((text) => { if (current) setDescription(text) })
+      }
+      return () => { current = false }
+    })
+    createEffect(() => visible() && { pkg: row.pkg, queries: props.queries, attempt: attempt() }, (query) => {
+      if (!query) return
+      let current = true
+      setCheck({ kind: "checking" })
+      void query.queries.upgrade(query.pkg).then((result) => {
+        if (current) setCheck(result)
+      }, (reason: unknown) => {
+        if (current) setCheck({ kind: "unavailable", reason: errorMessage(reason) })
+      })
+      return () => { current = false }
+    })
+
+    function upgradeAction() {
+      const result = check()
+      const state = operation()
+      if (state.kind === "running" || result.kind === "checking") {
+        const label = state.kind === "running" ? state.label : "正在检测版本"
+        return <Button class="inventory-slot inventory-checking" disabled aria-busy="true"
+          aria-label={`${label}：${rowSpec()}`} title={label}><DownloadIcon size={12} /><SpinnerIcon size={24} /></Button>
+      }
+      if (result.kind === "waiting") return <span class="inventory-slot" />
+      if (result.kind === "available") {
+        const label = `${state.kind === "error" ? "重试升级" : "升级"} ${rowSpec()} 至 v${result.version}`
+        return <Button class="inventory-slot inventory-upgrade" disabled={upgradeBlocked()} aria-label={label}
+          title={label} onClick={() => {
+            if (!upgradeBlocked()) props.upgrades.request(props.device, row.pkg, result)
+          }}><UpgradeIcon /></Button>
+      }
+      if (result.kind === "latest" && state.kind !== "error") {
+        return <span class="inventory-slot" role="img" aria-label={`${rowSpec()} 已是最新版`} title="已是最新版（Latest）"><LatestIcon /></span>
+      }
+      return <IconAction label={`重新检测 ${rowSpec()}`} tip="重新检测版本"
+        onClick={() => retry((n) => n + 1)}><RefreshIcon /></IconAction>
+    }
+
+    function details() {
+      const state = operation()
+      if (state.kind === "running") return <span class="inventory-progress" role="status">
+        {state.label}
+        <Show when={state.bytes && state.bytes.total > 0 && state.bytes}>{(bytes) =>
+          <progress aria-label={state.label} max={bytes().total} value={bytes().completed} />
+        }</Show>
+      </span>
+      if (state.kind === "error" || state.kind === "notice") {
+        return <span class={state.kind === "error" ? "inventory-error" : undefined}
+          role={state.kind === "error" ? "alert" : "status"}>{state.message}</span>
+      }
+      const result = check()
+      return <>
+        <Show when={description()?.trim()}>{(text) => <span>{text()}</span>}</Show>
+        <Show when={result.kind === "unavailable" && result.reason}>
+          {(reason) => <span class="inventory-unavailable">无法检测版本：{reason()}</span>}
+        </Show>
+      </>
+    }
+
     return (
-      <li class={row.nested ? "record-row package-tree-leaf" : "list-card record-row package-tree-leaf"} ref={loadDescription}>
+      <li class="list-card inventory-row" ref={observe}>
         <label class="inventory-label">
           <Show when={row.pkg.version}>
             <Checkbox aria-label={`选择 ${rowSpec()}`} checked={checked().has(rowSpec())}
@@ -296,22 +355,20 @@ function DeviceInventory(props: DevicePackagesProps) {
                 })
               }}><CheckboxIndicator /></Checkbox>
           </Show>
-          <span class="record-summary">
-            <span class="flex min-w-0 items-center gap-2 mono" translate="no">
-              <span class="truncate font-semibold" title={rowSpec()}>{row.nested ? `v${row.pkg.version}` : row.pkg.name}</span>
-              <Show when={!row.nested && row.pkg.version}>
-                <span class="badge-pill record-version tabular" title={row.pkg.version}>v{row.pkg.version}</span>
-              </Show>
+          <span class="inventory-summary">
+            <span class="inventory-id mono" translate="no">
+              <span><Show when={row.pkg.namespace && row.pkg.namespace !== "global"}>
+                <span class="inventory-scope">@{row.pkg.namespace}/</span><wbr />
+              </Show><span>{row.pkg.name}</span></span>
+              <Show when={row.pkg.version}><span class="inventory-version tabular">v{row.pkg.version}</span></Show>
             </span>
-            <Show when={description()?.trim()} fallback={
-              <Show when={description() === undefined}><span aria-hidden="true" class="skeleton-shimmer block h-2 w-24 max-w-full" /></Show>
-            }>
-              {(text) => <span class="truncate text-[13px] text-[var(--fg-secondary)]" title={text()}>{text()}</span>}
-            </Show>
+            <span class="inventory-detail">{details()}</span>
           </span>
         </label>
-        <div class="record-actions">
+        <div class="inventory-actions">
+          {upgradeAction()}
           <IconAction label={`从 ${props.device.alias} 卸载 ${rowSpec()}`} tip="卸载" destructive
+            disabled={props.upgrades.busy(props.device)}
             onClick={(event) => openRemoval([row.pkg], event.currentTarget)}>
             <TrashIcon />
           </IconAction>
@@ -338,68 +395,17 @@ function DeviceInventory(props: DevicePackagesProps) {
       )
     }
     return (
-      <Show when={groups().length > 0} fallback={<div class="px-4 py-3 text-[12px] text-[var(--ctl-fg)]">暂无已安装软件包</div>}>
+      <Show when={packages().length > 0} fallback={<div class="px-4 py-3 text-[12px] text-[var(--ctl-fg)]">暂无已安装软件包</div>}>
       <Show when={selectedItems().length}>
-        <div class="flex justify-end px-3 pt-2">
-          <Button class="ghost-btn" onClick={(event) => openRemoval(selectedItems(), event.currentTarget, true)}>
+        <div class="flex flex-wrap justify-end gap-2 pb-2">
+          <Button class="ghost-btn" onClick={() => setChecked(new Set<string>())}>清空选择</Button>
+          <Button class="ghost-btn" disabled={props.upgrades.busy(props.device)} onClick={(event) => openRemoval(selectedItems(), event.currentTarget, true)}>
             卸载所选（{selectedItems().length}）
           </Button>
         </div>
       </Show>
-      <ul class="package-tree" aria-label={`${props.device.alias} 软件包清单`}>
-        <For each={groups()} keyed={(group) => group.namespace}>{(group) => {
-          const namespace = group().namespace
-          const ns = namespace === "global" ? "全局" : `@${namespace}`
-          return (
-            <li>
-              <Collapsible aria-label={`命名空间 ${ns}`} defaultOpen={branchState.get(ns) ?? true}
-                onOpenChange={(open) => branchState.set(ns, open)}>
-                <CollapsibleTrigger class="package-tree-branch package-tree-namespace">
-                  <BranchArrow /><span class="mono truncate" translate="no">{ns}</span>
-                </CollapsibleTrigger>
-                <CollapsiblePanel>
-                  <ul class="record-list" aria-label={`${ns} 软件包`}>
-                    <For each={group().packages} keyed={([name]) => name}>{(pack) => {
-                      const name = pack()[0]
-                      const versions = () => pack()[1]
-                      const id = namespace === "global" ? name : `@${namespace}/${name}`
-                      return (
-                        <Show when={versions().length > 1} fallback={
-                          <Show when={versions()[0]} keyed>{(pkg) => <VersionRow pkg={pkg} />}</Show>
-                        }>
-                        <li class="list-card">
-                          <Collapsible aria-label={`软件包 ${id}`} defaultOpen={branchState.get(id) ?? false}
-                            onOpenChange={(open) => branchState.set(id, open)}>
-                            <div class="record-row">
-                              <CollapsibleTrigger aria-label={`软件包 ${id}`} aria-description={`${versions().length} 个已安装版本`}
-                                class="inventory-label package-tree-branch">
-                                <BranchArrow />
-                                <span class="record-summary">
-                                  <span class="mono truncate font-semibold" translate="no" title={name}>{name}</span>
-                                  <span class="text-[12px] text-[var(--ctl-fg)]">{versions().length} 个版本</span>
-                                </span>
-                              </CollapsibleTrigger>
-                              <div class="record-actions">
-                                <IconAction label={`从 ${props.device.alias} 卸载 ${id} 的全部版本`} tip="卸载全部版本" destructive
-                                  onClick={(event) => openRemoval([{ ...versions()[0], version: "" }], event.currentTarget)}><TrashIcon /></IconAction>
-                              </div>
-                            </div>
-                            <CollapsiblePanel>
-                              <ul class="package-versions" aria-label={`${id} 已安装版本`}>
-                                <For each={versions()}>{(pkg) => <VersionRow pkg={pkg} nested />}</For>
-                              </ul>
-                            </CollapsiblePanel>
-                          </Collapsible>
-                        </li>
-                        </Show>
-                      )
-                    }}</For>
-                  </ul>
-                </CollapsiblePanel>
-              </Collapsible>
-            </li>
-          )
-        }}</For>
+      <ul class="inventory-list" aria-label={`${props.device.alias} 软件包清单`}>
+        <For each={packages()} keyed={(pkg) => formatPackageSpec(pkg)}>{(pkg) => <VersionRow pkg={pkg()} />}</For>
       </ul>
       </Show>
     )
@@ -441,6 +447,17 @@ function DeviceInventory(props: DevicePackagesProps) {
             <details class="mt-2 text-[12.5px] text-[var(--fg-secondary)]">
               <summary class="cursor-pointer">卸载选项</summary>
               <div class="flex flex-wrap gap-x-4">
+                <Show when={plan()?.scopeChoice}>
+                  {(pkg) => <label class="inline-flex min-h-11 cursor-pointer items-center gap-2">
+                    <Checkbox aria-label={`卸载 ${formatPackageSpec({ ...pkg(), version: "" })} 的全部版本`}
+                      disabled={removal().status !== "ready"} checked={!selected()?.version}
+                      onCheckedChange={(value) => setPlan((run) => run && run.scopeChoice
+                        ? { ...run, items: [value === true ? { ...run.scopeChoice, version: "" } : run.scopeChoice] } : run)}>
+                      <CheckboxIndicator />
+                    </Checkbox>
+                    <span>卸载全部版本</span>
+                  </label>}
+                </Show>
                 <label class="inline-flex min-h-11 cursor-pointer items-center gap-2">
                   <Checkbox aria-label="跳过卸载前后钩子" disabled={optionsLocked()} checked={ignoreScripts()} onCheckedChange={(value) => setIgnoreScripts(value === true)}><CheckboxIndicator /></Checkbox>
                   <span>跳过卸载前后钩子</span>
@@ -469,7 +486,7 @@ function DeviceInventory(props: DevicePackagesProps) {
             </Show>
             <AlertDialogClose class="ghost-btn" disabled={removing()}>{selected() ? "取消" : "关闭"}</AlertDialogClose>
             <Show when={selected() && !warning()}>
-              <Button class="danger-btn" data-variant="solid" pendingAnnouncement="" disabled={removing()}
+              <Button class="danger-btn" data-variant="solid" pendingAnnouncement="" disabled={removing() || props.upgrades.busy(props.device)}
                 data-agent-confirm={`卸载 ${plan()?.device.alias} 上的 ${plan()?.items.slice(index()).map(formatPackageSpec).join("、")}`}
                 onClick={() => confirmRemove()}>{removing() ? "卸载中…" : removal().status === "paused" ? "继续卸载" : forceRemove() ? "确认强制卸载" : "确认卸载"}</Button>
             </Show>

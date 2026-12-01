@@ -4,7 +4,9 @@ import { InstallDialog } from "./components/InstallDialog"
 import { CheckIcon, ClearIcon, CrossIcon } from "./components/Icons"
 import { Sidebar } from "./components/Sidebar"
 import { WindowTitlebar } from "./components/WindowTitlebar"
+import { UpgradePackageDialog } from "./components/UpgradePackageDialog"
 import { createAppUpdater } from "./lib/app-updater"
+import { createDeviceUpgrades } from "./lib/device-upgrades"
 import {
   checkPackageInstallability,
   clearRemoteDeviceCache,
@@ -341,6 +343,9 @@ export function App() {
   }
 
   const approval = useOperationApproval((reason) => pushNotice("error", reason))
+  const upgrades = createDeviceUpgrades(approval.onEvent, (device, target) =>
+    remotes().some((r) => r.alias === device.alias && r.url === device.url)
+    && repos().some((r) => r.alias === target.repoAlias && r.url === target.repoUrl))
 
   async function handleDownload(target: PackageTarget) {
     const key = packageTargetKey(target)
@@ -475,6 +480,7 @@ export function App() {
 
               <Match when={activeSection() === "devices"}>
                 <DevicesView
+                  upgrades={upgrades}
                   repos={repos()}
                   catalog={searchResult()}
                   remotes={remotes()}
@@ -541,6 +547,7 @@ export function App() {
           returnFocusTo={installReturnFocus()}
         />
         <Show when={!installOpen()}>{approval.dialog()}</Show>
+        <UpgradePackageDialog upgrades={upgrades} />
       </main>
     </div>
   )

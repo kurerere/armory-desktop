@@ -1,7 +1,7 @@
 use super::{
     hooks::{Hook, Runner},
     lease::Lease,
-    native::{interrupted_write, message, selected_endpoint},
+    native::{interrupted_write, message},
     store::Files,
     transaction::{Failure, Node, Store},
     upgrade::direct_dependents,
@@ -426,7 +426,7 @@ pub(in crate::commands) async fn uninstall_with_options(
     approval: &Approval,
     phase: impl Fn(UninstallPhase) + Send + 'static,
 ) -> Result<RemovalOutcome, String> {
-    let endpoint = selected_endpoint(doc, device)?;
+    let endpoint = crate::commands::device_config::selected_endpoint(doc, device)?;
     let configured = serde_json::from_value::<ConfiguredRepositories>(doc.clone())
         .ok()
         .and_then(|mirrors| mirrors.select(None).ok().cloned());

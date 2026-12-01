@@ -301,6 +301,9 @@ pub(super) async fn run(
                 .map_err(Failure::Rejected)?,
         };
         let mut options = request.options.clone();
+        if !selected {
+            options.upgrade_from = None;
+        }
         options.reinstall_same_version = true;
         let result = native::install_core(
             Work {

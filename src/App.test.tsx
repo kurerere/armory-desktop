@@ -1430,7 +1430,7 @@ describe("Armory Desktop", () => {
     expect(within(edit).getByLabelText<HTMLInputElement>("用户名").value).toBe("admin")
     expect(within(edit).getByLabelText<HTMLInputElement>("密码（可选）").value).toBe("")
     await user.click(screen.getByRole("button", { name: "保存设备" }))
-    expect(await screen.findByText(/remote:\/\/admin:\*\*\*@192\.0\.2\.45\?/)).toBeTruthy()
+    expect(await screen.findByText("admin@192.0.2.45")).toBeTruthy()
     expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ preservePassword: true }))
     await user.click(add)
     expect(screen.getByLabelText<HTMLInputElement>("密码（可选）").value).toBe("")
@@ -1607,12 +1607,12 @@ describe("Armory Desktop", () => {
     expect(screen.queryByText("tool")).toBeNull()
     await user.click(toggle)
     await screen.findByText("tool")
-    expect(inventory).toHaveBeenCalledExactlyOnceWith("sylix-demo-01")
+    expect(inventory).toHaveBeenCalledExactlyOnceWith("sylix-demo-01", expect.stringContaining("@198.51.100.10"))
     await user.click(screen.getByRole("button", { name: "刷新" }))
     await screen.findByRole("button", { name: "从 sylix-demo-01 卸载 @sylixos/vsoa-core@1.4.2" })
     expect(toggle.getAttribute("aria-expanded")).toBe("true")
     expect(other.getAttribute("aria-expanded")).toBe("false")
-    expect(inventory.mock.calls).toEqual([["sylix-demo-01"], ["sylix-demo-01"]])
+    expect(inventory.mock.calls.map(([alias]) => alias)).toEqual(["sylix-demo-01", "sylix-demo-01"])
   })
 
   test("can leave devices while probes and inventory are pending and ignores the old result", async () => {
@@ -1633,7 +1633,7 @@ describe("Armory Desktop", () => {
     await user.click(screen.getByRole("button", { name: "设备配置" }))
     expect((await screen.findByRole("button", { name: label })).getAttribute("aria-expanded")).toBe("false")
     expect(screen.queryByText("暂无已安装软件包")).toBeNull()
-    expect(inventory).toHaveBeenCalledExactlyOnceWith("sylix-demo-01")
+    expect(inventory).toHaveBeenCalledExactlyOnceWith("sylix-demo-01", expect.stringContaining("@198.51.100.10"))
   })
 
   test("lets an agent open and close one named device without opening its neighbor", async () => {
@@ -1668,7 +1668,7 @@ describe("Armory Desktop", () => {
     await user.click(device.getByRole("button", { name: "重试" }))
     await device.findByText("暂无已安装软件包")
     expect(device.queryByRole("alert")).toBeNull()
-    expect(inventory.mock.calls).toEqual([["sylix-demo-01"], ["sylix-demo-01"]])
+    expect(inventory.mock.calls.map(([alias]) => alias)).toEqual(["sylix-demo-01", "sylix-demo-01"])
   })
 
   test("shares description lookups by exact version across open devices and uses existing catalog text", async () => {
@@ -1826,9 +1826,8 @@ describe("Armory Desktop", () => {
     await user.click(screen.getByRole("button", { name: "设备配置" }))
     const device = within(await screen.findByRole("region", { name: "设备 sylix-demo-01" }))
     await user.click(device.getByRole("button", { name: "sylix-demo-01 已安装软件包" }))
-    await user.click(await device.findByRole("button", { name: "软件包 @qa/tool" }))
     for (const spec of ["@qa/alpha@1.0.0", "@qa/tool@1.0.0", "@qa/tool@3.0.0"]) {
-      await user.click(device.getByRole("checkbox", { name: `选择 ${spec}` }))
+      await user.click(await device.findByRole("checkbox", { name: `选择 ${spec}` }))
     }
     await user.click(device.getByRole("button", { name: /卸载所选/ }))
     const dialog = within(await screen.findByRole("alertdialog"))
@@ -1967,7 +1966,7 @@ describe("Armory Desktop", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
   })
 
-  test("expands exact versions and requires explicit force when an installed package depends on it", async () => {
+  test("lists exact versions in installed order and requires explicit force when a package depends on one", async () => {
     const user = userEvent.setup()
     const first = { namespace: "cloudnative", name: "binutils", version: "1.0.9" }
     const second = { ...first, version: "1.0.8" }
@@ -1975,7 +1974,7 @@ describe("Armory Desktop", () => {
     const untouched = { ...first, name: "other-package", version: "1.1.0" }
     const untouchedSecond = { ...untouched, version: "1.0.0" }
     const inventory = vi.spyOn(armoryApi, "listInstalledPackages")
-      .mockResolvedValueOnce([first, second, untouched, untouchedSecond, other])
+      .mockResolvedValueOnce([first, other, untouched, second, untouchedSecond])
     const remove = vi.spyOn(armoryApi, "uninstallPackage")
       .mockResolvedValueOnce({ kind: "dependents", packages: ["@qa/consumer@2.0.0"] })
       .mockResolvedValueOnce({ kind: "uninstalled" })
@@ -1983,18 +1982,9 @@ describe("Armory Desktop", () => {
     await user.click(screen.getByRole("button", { name: "设备配置" }))
     const device = within(await screen.findByRole("region", { name: "设备 sylix-demo-01" }))
     await user.click(device.getByRole("button", { name: "sylix-demo-01 已安装软件包" }))
-    const branch = await device.findByRole("button", { name: "软件包 @cloudnative/binutils" })
-    expect(branch.getAttribute("aria-expanded")).toBe("false")
-    expect(branch.getAttribute("aria-description")).toBe("2 个已安装版本")
-    expect(device.queryByRole("button", { name: /卸载 @cloudnative\/binutils@/ })).toBeNull()
-    expect(device.getByRole("button", { name: /卸载 @cloudnative\/binutils 的全部版本/ })).toBeTruthy()
-    branch.focus()
-    await user.keyboard("{Enter}")
-    expect(branch.getAttribute("aria-expanded")).toBe("true")
-    const versions = within(device.getByRole("list", { name: "@cloudnative/binutils 已安装版本" }))
-    expect(versions.getAllByRole("listitem")).toHaveLength(2)
-    const untouchedBranch = device.getByRole("button", { name: "软件包 @cloudnative/other-package" })
-    await user.click(untouchedBranch)
+    const versions = within(await device.findByRole("list", { name: "sylix-demo-01 软件包清单" }))
+    expect(versions.getAllByRole("listitem").map((li) => within(li).getByRole("checkbox").getAttribute("aria-label")))
+      .toEqual([first, other, untouched, second, untouchedSecond].map((pkg) => `选择 ${armoryApi.formatPackageSpec(pkg)}`))
     const untouchedRow = device.getByRole("button", { name: /卸载 @cloudnative\/other-package@1\.1\.0/ })
     await user.click(versions.getByRole("button", { name: /卸载 @cloudnative\/binutils@1\.0\.9/ }))
     const dialog = within(await screen.findByRole("alertdialog", { name: "卸载软件包" }))
@@ -2013,8 +2003,6 @@ describe("Armory Desktop", () => {
     expect(device.queryByRole("button", { name: /卸载 @cloudnative\/binutils@1\.0\.9/ })).toBeNull()
     expect(await device.findByRole("button", { name: /卸载 @cloudnative\/binutils@1\.0\.8/ })).toBeTruthy()
     expect(device.getByRole("button", { name: /卸载 @sylixos\/binutils@1\.0\.16/ })).toBeTruthy()
-    expect(device.getByRole("button", { name: "软件包 @cloudnative/other-package" })).toBe(untouchedBranch)
-    expect(untouchedBranch.getAttribute("aria-expanded")).toBe("true")
     expect(device.getByRole("button", { name: /卸载 @cloudnative\/other-package@1\.1\.0/ })).toBe(untouchedRow)
     expect(inventory).toHaveBeenCalledTimes(1)
   })
@@ -2031,8 +2019,10 @@ describe("Armory Desktop", () => {
     render(() => <App />)
     await user.click(screen.getByRole("button", { name: "设备配置" }))
     await user.click(await screen.findByRole("button", { name: "sylix-demo-01 已安装软件包" }))
-    await user.click(await screen.findByRole("button", { name: /卸载 @qa\/tool 的全部版本/ }))
+    await user.click(await screen.findByRole("button", { name: /卸载 @qa\/tool@1\.0\.0/ }))
     const dialog = within(await screen.findByRole("alertdialog", { name: "卸载软件包" }))
+    await user.click(dialog.getByText("卸载选项"))
+    await user.click(dialog.getByRole("checkbox", { name: "卸载 @qa/tool 的全部版本" }))
     await user.click(dialog.getByRole("button", { name: "确认卸载" }))
     expect((await dialog.findByRole("alert")).textContent).toContain("已卸载 @qa/tool@1.0.0。@qa/tool@2.0.0：回执丢失")
     await user.click(dialog.getByRole("button", { name: "取消" }))
@@ -2053,9 +2043,10 @@ describe("Armory Desktop", () => {
     render(() => <App />)
     await user.click(screen.getByRole("button", { name: "设备配置" }))
     await user.click(await screen.findByRole("button", { name: "sylix-demo-01 已安装软件包" }))
-    await user.click(await screen.findByRole("button", { name: /卸载 @qa\/tool 的全部版本/ }))
+    await user.click(await screen.findByRole("button", { name: /卸载 @qa\/tool@1\.0\.0/ }))
     const dialog = within(await screen.findByRole("alertdialog", { name: "卸载软件包" }))
     await user.click(dialog.getByText("卸载选项"))
+    await user.click(dialog.getByRole("checkbox", { name: "卸载 @qa/tool 的全部版本" }))
     await user.click(dialog.getByRole("checkbox", { name: "跳过卸载前后钩子" }))
     await user.click(dialog.getByRole("checkbox", { name: "强制卸载" }))
     await user.click(dialog.getByRole("button", { name: "确认强制卸载" }))

@@ -184,7 +184,7 @@ fn main() {
         if let Some(log) = &upgrade_log {
             let event = if path == OLD_DEPENDENTS {
                 Some("old-dependents")
-            } else if path
+            } else if !path.starts_with("/v1/package/info?") && path
                 .split_once('?')
                 .is_some_and(|(_, query)| query.split('&').any(|p| p == "version=0.9.0"))
             {
@@ -226,6 +226,7 @@ fn main() {
                 br#"{"status":200,"data":{"username":"fixture-verified"}}"#
             }
             path if path.starts_with("/v1/packages?") => list.as_bytes(),
+            "/v1/package/version/release/info?namespace=qa&name=stage&version=latest" if upgrade_log.is_some() => install.as_bytes(),
             path if path == format!("/v1/package?namespace=qa&name={package}&version=1.0.0") => {
                 release.as_bytes()
             }

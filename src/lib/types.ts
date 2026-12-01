@@ -164,6 +164,7 @@ export interface BatchInstallOptions {
   dryRun: boolean
   simulate: boolean
   reinstallSameVersion: boolean
+  upgradeFrom?: string
   forceUpgrade?: boolean
   force?: boolean
   ignoreScripts?: boolean

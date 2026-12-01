@@ -5,11 +5,11 @@ use super::{
     InstallPhase,
 };
 use crate::approval::Approval;
+use crate::commands::device_config::selected_endpoint;
 use crate::commands::{
     device, device_config, download, metadata::Spec, preflight, ConfiguredRepositories,
     InstallOptions, InstalledPackage, PackageTarget,
 };
-use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc};
 
 fn write_on_device(
@@ -136,6 +136,31 @@ pub(super) struct Work<'a> {
     pub bootstrap: Option<BootstrapProfile>,
 }
 
+fn verify_upgrade_from(
+    from: &str,
+    target: &str,
+    installed: &[InstalledPackage],
+) -> Result<(), String> {
+    let old = Spec::parse(from)?;
+    let next = Spec::parse(target)?;
+    let exact =
+        |v: Option<&str>| semver::Version::parse(v.unwrap_or("")).map_err(|_| "升级需要精确版本");
+    if (old.namespace, old.name) != (next.namespace, next.name)
+        || !exact(old.version)?
+            .cmp_precedence(&exact(next.version)?)
+            .is_lt()
+    {
+        return Err("升级目标必须是同一软件包的较新版本".into());
+    }
+    let mut matches = installed
+        .iter()
+        .filter(|p| p.namespace == old.namespace && p.name == old.name);
+    if matches.next().map(|p| p.version.as_str()) != old.version || matches.next().is_some() {
+        return Err("已安装版本与所选版本不一致或存在多个版本，请刷新设备清单".into());
+    }
+    Ok(())
+}
+
 pub(super) async fn install_core(
     Work {
         device,
@@ -175,6 +200,9 @@ pub(super) async fn install_core(
         install_snapshot(endpoint, options, SnapshotIntent::Install).await
     };
     let (mut endpoint, transport, snapshot) = res.map_err(Failure::Rejected)?;
+    if let Some(from) = options.upgrade_from.as_deref() {
+        verify_upgrade_from(from, target, &snapshot.installed).map_err(Failure::Rejected)?;
+    }
     let _ =
         device_config::remember_profile(&device.alias, &snapshot.platform, &snapshot.arch).await;
     phase(InstallPhase::Dependencies);
@@ -394,19 +422,6 @@ pub(super) fn verify_linux_install_tools(connection: &device::Connection) -> Res
     Ok(())
 }
 
-pub(super) fn selected_endpoint(
-    doc: &Value,
-    device: &crate::commands::DeviceTarget,
-) -> Result<device_config::Endpoint, String> {
-    if !device_config::list(doc)?
-        .iter()
-        .any(|d| d.alias == device.alias && d.url == device.url)
-    {
-        return Err("设备地址已变化，请重新选择目标设备".into());
-    }
-    device_config::endpoint(doc, &device.alias)
-}
-
 pub(super) fn message(reason: Failure) -> String {
     match reason {
         Failure::Rejected(msg) => msg,
@@ -418,6 +433,24 @@ pub(super) fn message(reason: Failure) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn upgrade_requires_the_selected_installed_version() {
+        let installed = |v: &str| InstalledPackage {
+            namespace: "qa".into(),
+            name: "tool".into(),
+            version: v.into(),
+            description: None,
+        };
+        let check = |to, list: &[InstalledPackage]| verify_upgrade_from("@qa/tool@1.2.0", to, list);
+        assert!(check("@qa/tool@1.10.0", &[installed("1.2.0")]).is_ok());
+        assert!(check("@qa/tool@1.10.0", &[]).is_err());
+        assert!(check("@qa/tool@1.10.0", &[installed("1.3.0")]).is_err());
+        assert!(check("@qa/tool@1.10.0", &[installed("1.2.0"), installed("1.3.0")]).is_err());
+        assert!(check("@qa/tool@1.1.0", &[installed("1.2.0")]).is_err());
+        assert!(check("@qa/tool@1.2.0+build", &[installed("1.2.0")]).is_err());
+        assert!(check("@another/tool@1.10.0", &[installed("1.2.0")]).is_err());
+    }
 
     #[test]
     fn uninstall_phase_wire_names() {

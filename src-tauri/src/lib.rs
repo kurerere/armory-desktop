@@ -37,6 +37,7 @@ pub fn run() {
             commands::remove_repo,
             commands::search_packages,
             commands::get_package_info,
+            commands::get_latest_installable_version,
             commands::download_package,
             commands::answer_operation_approval,
             commands::check_package_installability,

@@ -16,6 +16,7 @@ import { For, Show, createMemo, createSignal } from "solid-js"
 import { buildRemoteUrl, maskRemoteUrl, parseRemoteUrlParts } from "../lib/armory-api"
 import type { RemoteDevice, RemoteDeviceInput, RepoEntry, SearchResponse } from "../lib/types"
 import { createDevicePackageQueries } from "../lib/device-package-queries"
+import type { DeviceUpgrades } from "../lib/device-upgrades"
 import { DevicePackages } from "../components/DevicePackages"
 import { EditIcon, EraseIcon, PlusIcon, RefreshIcon, TrashIcon } from "../components/Icons"
 import { IconAction } from "../components/IconAction"
@@ -23,11 +24,17 @@ import { DeviceTelnetStatus } from "../components/DeviceTelnetStatus"
 
 const DEFAULT_USERNAME = "root"
 
+function connectionLabel(device: RemoteDevice) {
+  const { username, host, port } = parseRemoteUrlParts(device.url)
+  return host ? `${username ? `${username}@` : ""}${host}${port ? `:${port}` : ""}` : ""
+}
+
 export interface DevicesViewProps {
   repos: RepoEntry[]
   catalog: SearchResponse | null
   remotes: RemoteDevice[]
   loading: boolean
+  upgrades: DeviceUpgrades
   onRefresh: () => void
   onSaveRemote: (input: RemoteDeviceInput) => Promise<void>
   onRemoveRemote: (alias: string) => Promise<void>
@@ -36,7 +43,11 @@ export interface DevicesViewProps {
 
 export function DevicesView(props: DevicesViewProps) {
   const editor = createDialogController<RemoteDevice>()
-  const packageQueries = createMemo(() => createDevicePackageQueries(props.repos, () => props.catalog))
+  const packageQueries = createMemo(() => {
+    // A refreshed device list must not reuse a previous mirror tag lookup.
+    void props.remotes
+    return createDevicePackageQueries(props.repos, () => props.catalog)
+  })
   const [alias, setAlias] = createSignal("")
   const [host, setHost] = createSignal("")
   const [username, setUsername] = createSignal(DEFAULT_USERNAME)
@@ -47,6 +58,10 @@ export function DevicesView(props: DevicesViewProps) {
   const [saving, setSaving] = createSignal(false)
   const [saveFailed, setSaveFailed] = createSignal(false)
   const [busyAlias, setBusyAlias] = createSignal<string | null>(null)
+  const targetBusy = () => {
+    const target = props.remotes.find((remote) => remote.alias === alias().trim())
+    return Boolean(target && props.upgrades.busy(target))
+  }
 
   const composedUrl = createMemo(() =>
     buildRemoteUrl({
@@ -75,7 +90,7 @@ export function DevicesView(props: DevicesViewProps) {
 
   async function handleSubmit(event: SubmitEvent) {
     event.preventDefault()
-    if (saving() || !alias().trim() || !composedUrl()) return
+    if (saving() || targetBusy() || !alias().trim() || !composedUrl()) return
     setSaveFailed(false)
     setSaving(true)
     try {
@@ -133,26 +148,26 @@ export function DevicesView(props: DevicesViewProps) {
       >
           <For each={props.remotes} keyed={(device) => device.alias}>
             {(device) => (
-                <Collapsible class="list-card" aria-label={`设备 ${device().alias}`}
+                <Collapsible class="device-record" aria-label={`设备 ${device().alias}`}
                   render={(attrs) => <section {...attrs} />}>
-                  <header class="list-row record-row">
-                    <CollapsibleTrigger class="record-body device-disclosure" aria-label={`${device().alias} 已安装软件包`}>
+                  <header class="list-row device-header">
+                    <CollapsibleTrigger class="device-disclosure" aria-label={`${device().alias} 已安装软件包`}>
+                      <svg aria-hidden="true" class="device-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none">
+                        <path d="m6 4 4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
                       <span class="record-summary">
                         <span class="flex min-w-0 items-center gap-2">
                           <span class="mono truncate text-[14px] font-semibold" title={device().alias}>{device().alias}</span>
                           <DeviceTelnetStatus url={device().url} refreshing={props.loading} />
-                          <svg aria-hidden="true" class="device-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none">
-                            <path d="m6 4 4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-                          </svg>
                         </span>
-                        <span class="mono truncate text-[13px] text-[var(--fg-secondary)]" title={device().url}>{device().url}</span>
+                        <span class="device-address mono">{connectionLabel(device())}</span>
                       </span>
                     </CollapsibleTrigger>
 
                     <div class="record-actions">
                       <IconAction
                         label={`清理设备缓存 ${device().alias}`} tip="清理缓存"
-                        disabled={busyAlias() === device().alias}
+                        disabled={busyAlias() === device().alias || props.upgrades.busy(device())}
                         onClick={() =>
                           void runRowAction(device().alias, () =>
                             props.onClearCache(device().alias)
@@ -161,14 +176,14 @@ export function DevicesView(props: DevicesViewProps) {
                       >
                         <EraseIcon />
                       </IconAction>
-                      <IconAction label={`编辑设备 ${device().alias}`} tip="编辑"
+                      <IconAction label={`编辑设备 ${device().alias}`} tip="编辑" disabled={props.upgrades.busy(device())}
                         render={(attrs) => <DialogTrigger {...attrs} controller={editor} payload={device()} />}
                       >
                         <EditIcon />
                       </IconAction>
 
                       <AlertDialog>
-                        <IconAction label={`删除设备 ${device().alias}`} tip="删除" destructive
+                        <IconAction label={`删除设备 ${device().alias}`} tip="删除" destructive disabled={props.upgrades.busy(device())}
                           unavailable={device().active ? "不能删除当前默认设备" : undefined}
                           render={(attrs) => <AlertDialogTrigger {...attrs} />}
                         >
@@ -195,8 +210,9 @@ export function DevicesView(props: DevicesViewProps) {
                               class="danger-btn"
                               data-variant="solid"
                               value="confirm"
+                              disabled={props.upgrades.busy(device())}
                               action={async () => {
-                                await props.onRemoveRemote(device().alias)
+                                if (!props.upgrades.busy(device())) await props.onRemoveRemote(device().alias)
                               }}
                             >
                               确认删除
@@ -209,7 +225,7 @@ export function DevicesView(props: DevicesViewProps) {
                   <CollapsiblePanel class="device-package-panel">
                     <div class="min-h-0 min-w-0 overflow-clip">
                       <Show when={!props.loading}>
-                        <DevicePackages device={device()} queries={packageQueries()} />
+                        <DevicePackages device={device()} queries={packageQueries()} upgrades={props.upgrades} />
                       </Show>
                     </div>
                   </CollapsiblePanel>
@@ -347,7 +363,7 @@ export function DevicesView(props: DevicesViewProps) {
               <Button
                 type="submit"
                 class="primary-btn"
-                disabled={!alias().trim() || !composedUrl() || saving()}
+                disabled={!alias().trim() || !composedUrl() || saving() || targetBusy()}
               >
                 {saving() ? "保存中…" : "保存设备"}
               </Button>

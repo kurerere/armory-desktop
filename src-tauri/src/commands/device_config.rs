@@ -1,4 +1,4 @@
-use super::RemoteDevice;
+use super::{DeviceTarget, RemoteDevice};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use percent_encoding::percent_decode_str;
 use serde_json::{json, Value};
@@ -119,6 +119,16 @@ pub(super) fn list(doc: &Value) -> Result<Vec<RemoteDevice>, String> {
         });
     }
     Ok(result)
+}
+
+pub(super) fn selected_endpoint(doc: &Value, target: &DeviceTarget) -> Result<Endpoint, String> {
+    if !list(doc)?
+        .iter()
+        .any(|d| d.alias == target.alias && d.url == target.url)
+    {
+        return Err("设备地址已变化，请重新选择目标设备".into());
+    }
+    endpoint(doc, &target.alias)
 }
 
 pub(super) fn set(doc: &mut Value, alias: &str, input: &str, keep: bool) -> Result<(), String> {

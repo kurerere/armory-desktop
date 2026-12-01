@@ -143,6 +143,61 @@ impl<'a> Spec<'a> {
         Ok(pkg)
     }
 
+    pub(super) async fn latest_installable(
+        namespace: &str,
+        name: &str,
+        repo: &ConfiguredRepo,
+    ) -> Result<String, String> {
+        if !valid_spec_component(namespace) || !valid_spec_component(name) {
+            return Err("无效的制品标识".into());
+        }
+        let spec = Spec {
+            namespace,
+            name,
+            version: Some("latest"),
+        };
+        let mut query = spec.query();
+        let route = "package/version/release/info";
+        let request = catalog::get(repo, route, &query).await?;
+        let pkg = match catalog::release_info(request).await? {
+            Some(pkg) => pkg,
+            None => {
+                query.push(("arch", "noarch"));
+                catalog::fetch(catalog::get(repo, route, &query).await?).await?
+            }
+        };
+        spec.check_package(&pkg)?;
+        let versions = pkg["versions"].as_array().ok_or("镜像未返回版本清单")?;
+        let [v] = versions.as_slice() else {
+            return Err("镜像未返回唯一的 latest 版本".into());
+        };
+        let flag = &v["installable"];
+        match flag.as_bool().or_else(|| match flag.as_u64() {
+            Some(0) => Some(false),
+            Some(1) => Some(true),
+            _ => None,
+        }) {
+            Some(true) => {}
+            Some(false) => return Err("latest 版本不可安装".into()),
+            None => return Err("镜像未返回 latest 版本的安装能力".into()),
+        }
+        let published = v["releases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|release| ReleaseCoordinates::from_release(release).is_ok());
+        if !published {
+            return Err("latest 版本没有可用发布".into());
+        }
+        v["version"]
+            .as_str()
+            .filter(|version| {
+                valid_spec_component(version) && semver::Version::parse(version).is_ok()
+            })
+            .map(str::to_owned)
+            .ok_or_else(|| "镜像未返回 latest 的精确版本".into())
+    }
+
     pub(super) async fn download_release(
         &self,
         repo: &ConfiguredRepo,
@@ -239,6 +294,76 @@ pub(super) struct Capability {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn latest_installable_checks_the_tag_and_retries_only_a_missing_architecture() {
+        use crate::commands::catalog::tests::{mirror, ok};
+        let missing = r#"{"status":10021}"#;
+        let release = json!({
+            "namespace":"qa", "name":"kit",
+            "versions":[{"version":"2.0.0-rc.1", "installable":1, "releases":[{"platform":"Generic","architecture":"noarch"}]}]
+        });
+        let (url, requests) = mirror(vec![
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{missing}",
+                missing.len()
+            ),
+            ok(release),
+        ]);
+        let repo = ConfiguredRepo {
+            alias: None,
+            url,
+            token: None,
+            original_token: None,
+        };
+        assert_eq!(
+            Spec::latest_installable("qa", "kit", &repo).await.unwrap(),
+            "2.0.0-rc.1"
+        );
+        let requests = requests.join().unwrap();
+        let route = "GET /v1/package/version/release/info?namespace=qa&name=kit&version=latest";
+        assert!(requests[0].starts_with(&format!("{route} HTTP/")));
+        assert!(requests[1].starts_with(&format!("{route}&arch=noarch HTTP/")));
+    }
+
+    #[tokio::test]
+    async fn latest_installable_rejects_mismatched_ambiguous_or_unusable_releases() {
+        use crate::commands::catalog::tests::{mirror, ok};
+        let version = json!({"version":"1.0.0","installable":true,"releases":[{"platform":"Generic","architecture":"noarch"}]});
+        let mut invalid = Vec::new();
+        for (namespace, name, versions) in [
+            ("other", "kit", json!([version])),
+            ("qa", "kitten", json!([version])),
+            ("qa", "kit", json!([])),
+            ("qa", "kit", json!([version, version])),
+        ] {
+            invalid.push(json!({"namespace":namespace,"name":name,"versions":versions}));
+        }
+        for (field, value) in [
+            ("installable", Value::Null),
+            ("installable", json!(false)),
+            ("installable", json!("false")),
+            ("releases", json!([])),
+            ("releases", json!([{}])),
+            ("version", json!("1")),
+        ] {
+            let mut v = version.clone();
+            v[field] = value;
+            invalid.push(json!({"namespace":"qa","name":"kit","versions":[v]}));
+        }
+        let count = invalid.len();
+        let (url, requests) = mirror(invalid.into_iter().map(ok).collect());
+        let repo = ConfiguredRepo {
+            alias: None,
+            url,
+            token: None,
+            original_token: None,
+        };
+        for _ in 0..count {
+            assert!(Spec::latest_installable("qa", "kit", &repo).await.is_err());
+        }
+        assert_eq!(requests.join().unwrap().len(), count);
+    }
 
     #[tokio::test]
     async fn package_detail_uses_requested_version_and_rejects_another_release() {

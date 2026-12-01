@@ -113,6 +113,7 @@ const DEFAULT_PACKAGES_BY_REPO: Record<string, PackageItem[]> = {
       labels: ["target", "libfftw3"],
       userName: "buildacoinfo",
       publishedTime: "2026-11-11T03:37:34.000Z",
+      tags: ["latest"],
       installable: true,
     },
   ],
@@ -832,21 +833,46 @@ export async function clearRemoteDeviceCache(
   return state.remotes.map(enrichRemoteDevice)
 }
 
-function previewInstalled(state: FallbackState, alias: string): InstalledPackage[] {
-  if (state.installedByDevice && Object.hasOwn(state.installedByDevice, alias)) return state.installedByDevice[alias]!
-  const names = alias === "sylix-demo-01" ? ["vsoa-core", "libfftw3"]
-    : alias === "sylix-demo-02" ? ["vsoa-core"] : []
-  return DEFAULT_PACKAGES_BY_REPO.default.flatMap((pkg) =>
-    names.includes(pkg.name) && pkg.version
-      ? [{ namespace: pkg.namespace, name: pkg.name, version: pkg.version, description: pkg.description }]
-      : []
-  )
+const DEMO_INSTALLED_VERSIONS: Record<string, Record<string, string>> = {
+  "sylix-demo-01": { "@sylixos/vsoa-core": "1.4.2", "@sylixos-middleware/libfftw3": "3.3.10" },
+  "sylix-demo-02": { "@sylixos/vsoa-core": "1.4.2" },
 }
 
-export async function listInstalledPackages(alias: string): Promise<InstalledPackage[]> {
-  return isTauriRuntime()
-    ? invoke<InstalledPackage[]>("list_installed_packages", { alias })
-    : previewInstalled(loadFallbackState(), alias)
+function previewInstalled(state: FallbackState, alias: string): InstalledPackage[] {
+  if (state.installedByDevice && Object.hasOwn(state.installedByDevice, alias)) return state.installedByDevice[alias]!
+  const versions = DEMO_INSTALLED_VERSIONS[alias]
+  return DEFAULT_PACKAGES_BY_REPO.default.flatMap(({ namespace, name, description }) => {
+    const version = versions?.[formatPackageSpec({ namespace, name, version: null })]
+    return version ? [{ namespace, name, version, description }] : []
+  })
+}
+
+export async function listInstalledPackages(alias: string, expectedUrl?: string): Promise<InstalledPackage[]> {
+  if (isTauriRuntime()) return invoke<InstalledPackage[]>("list_installed_packages", { alias, expectedUrl })
+  const state = loadFallbackState()
+  if (expectedUrl !== undefined && !state.remotes.some((d) => d.alias === alias && d.url === expectedUrl)) {
+    throw new Error("设备地址已变化，请重新选择目标设备")
+  }
+  return previewInstalled(state, alias)
+}
+
+export async function latestInstallableVersion(repo: RepoEntry, namespace: string, name: string): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("get_latest_installable_version", { repo: repo.alias, expectedUrl: repo.url, namespace, name })
+  }
+  const state = loadFallbackState()
+  if (!state.repos.some((entry) => entry.alias === repo.alias && entry.url === repo.url)) {
+    throw new Error("镜像源已变化，请刷新后重试")
+  }
+  const matches = state.packagesByRepo[repo.alias]?.filter((pkg) =>
+    (pkg.namespace || "global") === namespace && pkg.name === name && pkg.tags?.includes("latest"))
+  if (matches?.length !== 1) throw new Error("镜像未返回唯一的 latest 版本")
+  const [pkg] = matches
+  if (!pkg.version) throw new Error("镜像未返回 latest 的精确版本")
+  if (pkg.installable !== true) {
+    throw new Error(pkg.installable === false ? "latest 版本不可安装" : "镜像未返回 latest 版本的安装能力")
+  }
+  return pkg.version
 }
 
 export async function installedDescription(pkg: InstalledPackage, mirrors: readonly RepoEntry[]): Promise<string> {

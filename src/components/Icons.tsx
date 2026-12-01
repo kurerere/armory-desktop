@@ -162,6 +162,14 @@ export function DownloadIcon(props: IconProps) {
   return <svg {...baseProps(props)}><path d="M8 2v8m-3-3 3 3 3-3M2.5 10v3h11v-3" /></svg>
 }
 
+export function UpgradeIcon(props: IconProps) {
+  return <svg {...baseProps(props)}><path d="M8 10.5v-8m-3.5 3.6L8 2.5l3.5 3.6M2.5 10v3.4h11V10" /></svg>
+}
+
+export function LatestIcon(props: IconProps) {
+  return <svg {...baseProps(props)}><circle cx="8" cy="8" r="5.8" /><path d="m5.2 8 1.9 2 3.7-4" /></svg>
+}
+
 export function SpinnerIcon(props: IconProps) {
   return (
     <svg {...baseProps(props, 14)} class={`animate-spin ${props.class ?? ""}`}>
