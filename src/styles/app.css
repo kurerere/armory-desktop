@@ -400,6 +400,7 @@ dialog::backdrop,
 }
 
 .app-sidebar {
+  --sidebar-motion: 260ms var(--ease);
   position: relative;
   width: 212px;
   display: flex;
@@ -463,21 +464,23 @@ dialog::backdrop,
   width: 52px;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .app-sidebar {
-    transition: width 160ms var(--ease);
-  }
-}
-
 .icon-btn.sidebar-toggle {
   position: absolute;
   inset-block-start: 50%;
   inset-inline-end: -0.5px;
   translate: 50% -50%;
   z-index: 1;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
   border-color: var(--line);
   background: var(--card);
-  color: var(--ctl-fg);
+  color: var(--fg-secondary);
+  box-shadow: var(--shadow-thumb);
+}
+
+.sidebar-toggle[aria-expanded="true"] svg {
+  rotate: 180deg;
 }
 
 .sidebar-navigation {
@@ -492,7 +495,11 @@ dialog::backdrop,
 }
 
 .sidebar-group-label {
-  padding: 8px 8px 4px;
+  block-size: 28px;
+  padding-inline: 8px;
+  align-content: center;
+  overflow: clip;
+  white-space: nowrap;
   color: var(--ctl-fg);
   font-size: 11px;
   font-weight: 500;
@@ -506,12 +513,35 @@ dialog::backdrop,
   padding-top: 7px;
 }
 
+.app-sidebar[data-collapsed] .sidebar-group-label {
+  block-size: 0;
+}
+
 .app-sidebar[data-collapsed] :is(.sidebar-group-label, .sidebar-item-label) {
-  display: none;
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .app-sidebar {
+    transition: width var(--sidebar-motion);
+  }
+
+  .sidebar-toggle svg {
+    transition: rotate var(--sidebar-motion);
+  }
+
+  .sidebar-group-label {
+    transition: block-size var(--sidebar-motion), opacity 140ms ease-out;
+  }
+
+  .sidebar-item-label {
+    transition: opacity 140ms ease-out;
+  }
 }
 
 .sidebar-nav-item {
   position: relative;
+  overflow: clip;
   display: flex;
   align-items: center;
   justify-content: flex-start;

@@ -21,13 +21,8 @@ function baseProps(props: IconProps, fallback = 15): JSX.SvgSVGAttributes<SVGSVG
   }
 }
 
-export function SidebarIcon(props: IconProps) {
-  return (
-    <svg {...baseProps(props)}>
-      <rect x="1.5" y="2" width="13" height="12" rx="2" />
-      <path d="M6.25 2v12" />
-    </svg>
-  )
+export function ChevronRightIcon(props: IconProps) {
+  return <svg {...baseProps(props)}><path d="m5.5 3 5 5-5 5" /></svg>
 }
 
 export function PackageIcon(props: IconProps) {

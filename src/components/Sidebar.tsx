@@ -2,11 +2,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/solid/tooltip"
 import { createSignal, onCleanup } from "solid-js"
 import type { NavSection } from "../lib/types"
 import {
+  ChevronRightIcon,
   DeviceIcon,
   MirrorIcon,
   PackageIcon,
   SettingsIcon,
-  SidebarIcon,
 } from "./Icons"
 
 export interface SidebarProps {
@@ -58,7 +58,7 @@ export function Sidebar(props: SidebarProps) {
         aria-controls="sidebar-navigation"
         onClick={() => setCollapsed((value) => !value)}
       >
-        <SidebarIcon />
+        <ChevronRightIcon size={18} />
       </button>
 
       <nav id="sidebar-navigation" class="sidebar-navigation" aria-label="功能分区">
