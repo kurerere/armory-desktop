@@ -5,6 +5,7 @@ use super::{
 };
 use ssh2::Session;
 use std::{
+    collections::HashSet,
     io::{self, Read},
     net::{SocketAddr, TcpStream, ToSocketAddrs},
     path::Path,
@@ -286,14 +287,29 @@ impl Connection {
     }
 
     pub(super) fn inventory(&mut self) -> Result<Vec<InstalledPackage>, String> {
-        self.list_inventory(true)
+        self.list_inventory(true, false)
     }
 
     pub(super) fn inventory_in_registry_order(&mut self) -> Result<Vec<InstalledPackage>, String> {
-        self.list_inventory(false)
+        self.list_inventory(false, false)
     }
 
-    fn list_inventory(&mut self, sort_by_time: bool) -> Result<Vec<InstalledPackage>, String> {
+    pub(super) fn inventory_for_install(&mut self) -> Result<Vec<InstalledPackage>, String> {
+        self.list_inventory(true, true)
+    }
+
+    fn list_inventory(
+        &mut self,
+        sort_by_time: bool,
+        require_unique: bool,
+    ) -> Result<Vec<InstalledPackage>, String> {
+        fn unique(entries: &[Entry]) -> Result<(), String> {
+            let mut names = HashSet::new();
+            if entries.iter().any(|entry| !names.insert(&entry.name)) {
+                return Err("设备目录条目不唯一".into());
+            }
+            Ok(())
+        }
         let namespaces = match self.entries(ROOT) {
             Ok(entries) => entries,
             Err(e) => {
@@ -304,6 +320,9 @@ impl Connection {
                 return Ok(vec![]);
             }
         };
+        if require_unique {
+            unique(&namespaces)?;
+        }
         let mut packages = Vec::new();
         for ns in namespaces
             .into_iter()
@@ -313,11 +332,11 @@ impl Connection {
             if Spec::parse(&probe).is_err() {
                 continue;
             }
-            for record in self
-                .entries(&format!("{ROOT}/{}", ns.name))?
-                .into_iter()
-                .filter(|v| v.directory)
-            {
+            let records = self.entries(&format!("{ROOT}/{}", ns.name))?;
+            if require_unique {
+                unique(&records)?;
+            }
+            for record in records.into_iter().filter(|v| v.directory) {
                 if record.name.ends_with(".installing") || record.name.ends_with(".upgrading") {
                     continue;
                 }

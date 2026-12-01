@@ -16,14 +16,21 @@ enum Response {
     Lose,
 }
 
-fn fixture(root: PathBuf, ack: Response) -> (Connection, thread::JoinHandle<usize>) {
+#[derive(Default)]
+struct Requests {
+    root_lists: usize,
+    lists: usize,
+    reads: usize,
+}
+
+fn fixture(root: PathBuf, ack: Response) -> (Connection, thread::JoinHandle<Requests>) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = server.local_addr().unwrap();
     let worker = thread::spawn(move || {
         let (mut ctl, _) = server.accept().unwrap();
         let input = BufReader::new(ctl.try_clone().unwrap());
         let mut data = None;
-        let mut root_listings = 0;
+        let mut requests = Requests::default();
         ctl.write_all(b"220 Fixture\r\n").unwrap();
         for line in input.lines() {
             let line = line.unwrap();
@@ -35,18 +42,20 @@ fn fixture(root: PathBuf, ack: Response) -> (Connection, thread::JoinHandle<usiz
                     format!("227 Passive (127,0,0,1,{},{})", port >> 8, port & 255)
                 }
                 cmd if cmd.starts_with("LIST ") => {
+                    requests.lists += 1;
                     let base = match &cmd[5..] {
                         "/" => {
-                            root_listings += 1;
+                            requests.root_lists += 1;
                             Some(root.clone())
                         }
                         "/bin" => Some(root.join("bin")),
                         "/bin/dir" => Some(root.join("bin/realdir")),
+                        path if path.starts_with("/var") => Some(root.join(&path[1..])),
                         _ => None,
                     };
                     match base {
                         None => "550 Not a directory".into(),
-                        Some(base) => {
+                        Some(base) if base.is_dir() => {
                             ctl.write_all(b"150 Opening\r\n").unwrap();
                             let (mut writer, _) = data.take().unwrap().accept().unwrap();
                             for f in fs::read_dir(base).unwrap() {
@@ -58,7 +67,8 @@ fn fixture(root: PathBuf, ack: Response) -> (Connection, thread::JoinHandle<usiz
                                 };
                                 write!(
                                     writer,
-                                    "{mode} 1 qa qa 7 Jan 01 2026 {}\r\n",
+                                    "{mode} 1 qa qa {} Jan 01 2026 {}\r\n",
+                                    f.metadata().unwrap().len(),
                                     f.file_name().to_string_lossy()
                                 )
                                 .unwrap();
@@ -69,6 +79,7 @@ fn fixture(root: PathBuf, ack: Response) -> (Connection, thread::JoinHandle<usiz
                             drop(writer);
                             "226 Done".into()
                         }
+                        Some(_) => "550 Not a directory".into(),
                     }
                 }
                 "RNFR /bin/staged" => "350 Ready".into(),
@@ -80,6 +91,15 @@ fn fixture(root: PathBuf, ack: Response) -> (Connection, thread::JoinHandle<usiz
                     stream
                         .write_all(&fs::read(root.join("bin/final")).unwrap())
                         .unwrap();
+                    drop(stream);
+                    "226 Transferred".into()
+                }
+                cmd if cmd.starts_with("RETR /var/lib/amr/") => {
+                    requests.reads += 1;
+                    let bytes = fs::read(root.join(&cmd[6..])).unwrap();
+                    ctl.write_all(b"150 Data\r\n").unwrap();
+                    let (mut stream, _) = data.take().unwrap().accept().unwrap();
+                    stream.write_all(&bytes).unwrap();
                     drop(stream);
                     "226 Transferred".into()
                 }
@@ -111,7 +131,7 @@ fn fixture(root: PathBuf, ack: Response) -> (Connection, thread::JoinHandle<usiz
             };
             write!(ctl, "{reply}\r\n").unwrap();
         }
-        root_listings
+        requests
     });
     let ftp = FtpStream::connect(endpoint).unwrap();
     (Connection::Sylix(ftp), worker)
@@ -206,7 +226,7 @@ fn multi_file_plan_shares_listings_only_within_the_read_only_check() {
     fs::write(disk.path().join("bin/tool-0"), b"new").unwrap();
     assert_eq!(files.inspect("/bin/tool-0").unwrap(), Node::Leaf);
     drop(connection);
-    assert_eq!(worker.join().unwrap(), 2);
+    assert_eq!(worker.join().unwrap().root_lists, 2);
 }
 
 #[test]
@@ -225,7 +245,93 @@ fn backups_reuse_the_parent_but_observe_each_destination_live() {
     assert_eq!(files.prepare_backup(dest, &mut dirs).unwrap(), Node::Leaf);
     assert!(files.prepare_backup("/bin/../secret", &mut dirs).is_err());
     drop(connection);
-    assert_eq!(worker.join().unwrap(), 1);
+    assert_eq!(worker.join().unwrap().root_lists, 1);
+}
+
+#[test]
+fn install_registry_read_budget() {
+    let disk = tempfile::tempdir().unwrap();
+    for i in 0..19 {
+        let dir = disk.path().join(format!("var/lib/amr/@qa/tool-{i}@1.0.0"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("amr.json"),
+            format!(r#"{{"namespace":"qa","name":"tool-{i}","version":"1.0.0","scripts":{{}},"files":[]}}"#),
+        ).unwrap();
+    }
+    let expected = (0..19).map(|i| format!("@qa/tool-{i}@1.0.0")).collect();
+    for locked in [false, true] {
+        let (mut connection, worker) = fixture(disk.path().to_owned(), Response::Confirm);
+        let inventory = Files(&mut connection)
+            .install_inventory(&expected, locked, |_, _| {})
+            .unwrap();
+        assert_eq!(inventory.records.len(), 19);
+        assert!(inventory.opaque.is_empty());
+        drop(connection);
+        let requests = worker.join().unwrap();
+        eprintln!(
+            "19 records (locked={locked}): LIST={}, RETR={}",
+            requests.lists, requests.reads
+        );
+        assert_eq!(requests.reads, 19);
+        if locked {
+            assert!(requests.lists <= 24, "redundant directory requests");
+        }
+    }
+}
+
+#[test]
+fn install_rejects_a_changed_inventory_without_fetching_records() {
+    let disk = tempfile::tempdir().unwrap();
+    fs::create_dir_all(disk.path().join("var/lib/amr/@qa/new@1.0.0")).unwrap();
+    let (mut connection, worker) = fixture(disk.path().to_owned(), Response::Confirm);
+    let expected = BTreeSet::from(["@qa/old@1.0.0".to_owned()]);
+    assert!(matches!(
+        Files(&mut connection).install_inventory(&expected, true, |_, _| {}),
+        Err(Failure::Rejected(_))
+    ));
+    drop(connection);
+    let requests = worker.join().unwrap();
+    assert_eq!(requests.reads, 0);
+    assert_eq!(requests.lists, 2);
+}
+
+#[test]
+fn install_distinguishes_missing_damaged_and_non_regular_records() {
+    use crate::commands::deployment::store::staging::OpaqueRecord;
+
+    let disk = tempfile::tempdir().unwrap();
+    let root = disk.path().join("var/lib/amr/@qa");
+    fs::create_dir_all(root.join("missing@1.0.0")).unwrap();
+    let invalid = root.join("invalid@1.0.0/amr.json");
+    fs::create_dir_all(invalid.parent().unwrap()).unwrap();
+    fs::write(&invalid, b"broken").unwrap();
+    let expected = BTreeSet::from([
+        "@qa/missing@1.0.0".to_owned(),
+        "@qa/invalid@1.0.0".to_owned(),
+    ]);
+    let (mut connection, worker) = fixture(disk.path().to_owned(), Response::Confirm);
+    let inventory = Files(&mut connection)
+        .install_inventory(&expected, true, |_, _| {})
+        .unwrap();
+    assert!(inventory.records.is_empty());
+    assert_eq!(inventory.opaque["@qa/missing@1.0.0"], OpaqueRecord::Missing);
+    assert!(matches!(
+        inventory.opaque["@qa/invalid@1.0.0"],
+        OpaqueRecord::InvalidJson { .. }
+    ));
+    drop(connection);
+    assert_eq!(worker.join().unwrap().reads, 1);
+
+    fs::remove_file(&invalid).unwrap();
+    fs::create_dir(&invalid).unwrap();
+    let (mut connection, worker) = fixture(disk.path().to_owned(), Response::Confirm);
+    assert!(matches!(
+        Files(&mut connection).install_inventory(&expected, true, |_, _| {}),
+        Err(Failure::Rejected(_))
+    ));
+    drop(connection);
+    assert_eq!(worker.join().unwrap().reads, 0);
 }
 
 #[test]

@@ -761,15 +761,17 @@ fn install(
     progress: &mut Progress,
 ) -> Result<Vec<String>, Failure> {
     report(InstallPhase::RecheckInventory);
-    let inventory = Files(&mut lease.connection)
-        .install_inventory(counted_phase(report, |completed, total| {
-            InstallPhase::ReadRecords { completed, total }
-        }))?;
+    let locked = lease.holds_lock();
+    let inventory = Files(&mut lease.connection).install_inventory(
+        expected,
+        locked,
+        counted_phase(report, |completed, total| InstallPhase::ReadRecords {
+            completed,
+            total,
+        }),
+    )?;
     report(InstallPhase::CheckInstallPlan);
     let records = &inventory.records;
-    if inventory.specs != *expected {
-        return Err(rejected("设备清单已变化，请重新预检"));
-    }
     let mut changes = Vec::new();
     let mut after = receipt(records)?;
     let mut selected = BTreeSet::new();

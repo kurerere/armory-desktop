@@ -1,10 +1,8 @@
 use super::{
     components, ftp_chmod, ftp_result, sftp_result, Connection, Failure, Files, Node, Store,
 };
-use crate::commands::deployment::transaction::StagedPath;
-use crate::commands::{
-    deployment::ownership::Record, device::ssh::files::UploadTarget, InstalledPackage,
-};
+use crate::commands::deployment::{ownership::Record, transaction::StagedPath, Timing};
+use crate::commands::{device::ssh::files::UploadTarget, InstalledPackage};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -48,7 +46,6 @@ pub(in crate::commands::deployment) enum OpaqueRecord {
 }
 
 pub(in crate::commands::deployment) struct InstallInventory {
-    pub specs: BTreeSet<String>,
     pub records: Vec<Record>,
     pub opaque: BTreeMap<String, OpaqueRecord>,
 }
@@ -63,11 +60,30 @@ fn registry_path(pkg: &InstalledPackage) -> String {
 impl Files<'_> {
     pub(in crate::commands::deployment) fn install_inventory(
         &mut self,
+        expected: &BTreeSet<String>,
+        locked: bool,
         mut progress: impl FnMut(usize, usize),
     ) -> Result<InstallInventory, Failure> {
-        let entries = self.0.inventory().map_err(Failure::Rejected)?;
+        let timing = Timing::start();
+        let entries = if locked {
+            self.0.inventory_for_install()
+        } else {
+            self.0.inventory()
+        };
+        timing.finish("install list registry");
+        let entries = entries.map_err(Failure::Rejected)?;
+        let specs: BTreeSet<_> = entries.iter().map(InstalledPackage::spec).collect();
+        if specs.len() != entries.len() {
+            return Err(Failure::Rejected("设备返回了重复的精确版本记录".into()));
+        }
+        if specs != *expected {
+            return Err(Failure::Rejected("设备清单已变化，请重新预检".into()));
+        }
+        if locked && !entries.is_empty() && self.inspect("/var/lib/amr")? != Node::Directory {
+            return Err(Failure::Rejected("设备安装记录根目录已变化".into()));
+        }
+        let timing = Timing::start();
         let mut inventory = InstallInventory {
-            specs: BTreeSet::new(),
             records: Vec::with_capacity(entries.len()),
             opaque: BTreeMap::new(),
         };
@@ -75,12 +91,13 @@ impl Files<'_> {
         for (completed, package) in entries.into_iter().enumerate() {
             progress(completed, total);
             let spec = package.spec();
-            if !inventory.specs.insert(spec.clone()) {
-                return Err(Failure::Rejected("设备返回了重复的精确版本记录".into()));
-            }
-            let Some((bytes, mode)) =
-                self.read_optional_regular(&registry_path(&package), "amr.json", 8 << 20)?
-            else {
+            let dir = registry_path(&package);
+            let record = if locked {
+                self.read_listed_regular(&dir, "amr.json", 8 << 20)
+            } else {
+                self.read_optional_regular(&dir, "amr.json", 8 << 20)
+            };
+            let Some((bytes, mode)) = record? else {
                 inventory.opaque.insert(spec, OpaqueRecord::Missing);
                 continue;
             };
@@ -98,6 +115,7 @@ impl Files<'_> {
             }
         }
         progress(total, total);
+        timing.finish("install read records");
         Ok(inventory)
     }
 
@@ -122,6 +140,17 @@ impl Files<'_> {
         if self.inspect(dir)? != Node::Directory {
             return Err(invalid());
         }
+        self.read_listed_regular(dir, name, limit)
+    }
+
+    fn read_listed_regular(
+        &mut self,
+        dir: &str,
+        name: &str,
+        limit: u64,
+    ) -> Result<Option<(Vec<u8>, Option<u32>)>, Failure> {
+        let invalid = || Failure::Rejected("设备缺少可以确认归属的普通登记文件".into());
+        let _ = components(dir)?;
         let entries = self.0.entries(dir).map_err(Failure::Rejected)?;
         let mut matching = entries.into_iter().filter(|e| e.name == name);
         let Some(entry) = matching.next() else {

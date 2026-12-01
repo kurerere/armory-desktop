@@ -1,5 +1,9 @@
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    io::Write,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
+};
 use tauri::ipc::Channel;
 mod apply;
 mod archive;
@@ -17,6 +21,28 @@ mod store;
 mod tools;
 mod transaction;
 mod upgrade;
+
+struct Timing(Option<Instant>);
+
+impl Timing {
+    fn start() -> Self {
+        Self(
+            std::env::var_os("ARMORY_DEPLOY_TIMINGS")
+                .is_some_and(|value| value == "1")
+                .then(Instant::now),
+        )
+    }
+
+    fn finish(self, step: &str) {
+        if let Some(start) = self.0 {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "armory deployment {step}: {:.1} ms",
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

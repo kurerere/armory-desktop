@@ -2,7 +2,7 @@ use super::{
     native::{self, BootstrapProfile, InstallReceipt, Work},
     tools::{self, Operation, Tool, ToolNeed},
     transaction::Failure,
-    InstallPhase,
+    InstallPhase, Timing,
 };
 use crate::{
     approval::Approval,
@@ -223,7 +223,10 @@ pub(super) async fn run(
     }
     let target = Spec::parse(request.target.trim()).map_err(Failure::Rejected)?;
     let config = if let (None, Some(repo)) = (&request.local, request.repo) {
-        Some(tools::fetch_config(repo).await.map_err(Failure::Rejected)?)
+        let timing = Timing::start();
+        let config = tools::fetch_config(repo).await;
+        timing.finish("fetch tool mirror config");
+        Some(config.map_err(Failure::Rejected)?)
     } else {
         None
     };
@@ -237,10 +240,10 @@ pub(super) async fn run(
     for &tool in tools::required(request.operation) {
         let candidate = tools::configured_spec(tool, config.as_ref()).map_err(Failure::Rejected)?;
         let selected = targets_tool(&candidate, &target).map_err(Failure::Rejected)?;
-        let Err(need) = probe(&endpoint, tool, !selected)
-            .await
-            .map_err(Failure::Rejected)?
-        else {
+        let timing = Timing::start();
+        let result = probe(&endpoint, tool, !selected).await;
+        timing.finish(tool.name());
+        let Err(need) = result.map_err(Failure::Rejected)? else {
             continue;
         };
         let Action::Install { spec, selected } =

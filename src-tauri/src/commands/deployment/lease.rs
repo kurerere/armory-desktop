@@ -1,7 +1,7 @@
 use super::{
     store::Files,
     transaction::{Failure, Node, Store},
-    InstallPhase,
+    InstallPhase, Timing,
 };
 use crate::commands::{
     device::{
@@ -51,7 +51,11 @@ impl Lease {
         if endpoint.transport == crate::commands::device_config::Transport::Detect {
             return Err(Failure::Rejected("设备写入前未确认传输协议".into()));
         }
-        let mut connection = Connection::open_for_packages(endpoint).map_err(Failure::Rejected)?;
+        let timing = Timing::start();
+        let connection = Connection::open_for_packages(endpoint);
+        timing.finish("connect for lease");
+        let mut connection = connection.map_err(Failure::Rejected)?;
+        let timing = Timing::start();
         report(InstallPhase::PrepareLockDirectory);
         {
             let mut files = Files(&mut connection);
@@ -60,6 +64,8 @@ impl Lease {
             let _ = files.set_mode("/tmp/.amr", 0o777);
             let _ = files.set_mode(LOCK_DIR, 0o777);
         }
+        timing.finish("prepare lock directory");
+        let timing = Timing::start();
         report(InstallPhase::OpenLockSession);
         let guard = match &connection {
             Connection::Sylix(_) => Guard::Sylix(
@@ -88,6 +94,7 @@ impl Lease {
                 Guard::Linux(channel)
             }
         };
+        timing.finish("acquire device lock");
         Ok(Self { connection, guard })
     }
 
@@ -104,6 +111,10 @@ impl Lease {
             connection,
             guard: Guard::Bootstrap { control },
         })
+    }
+
+    pub(super) fn holds_lock(&self) -> bool {
+        !matches!(self.guard, Guard::Bootstrap { .. })
     }
 
     #[cfg(test)]
