@@ -153,7 +153,8 @@ export interface RemovalOutcome {
   stopped?: { package: string } & (
     | { kind: "notInstalled" | "missingScript" }
     | { kind: "dependents"; packages: string[] }
-    | { kind: "dependencyCheckFailed" | "rejected" | "unconfirmed"; reason: string }
+    | { kind: "dependencyCheckFailed"; reason: string }
+    | { kind: "rejected" | "unconfirmed"; reason: string }
   )
 }
 

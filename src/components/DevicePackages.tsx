@@ -8,7 +8,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { formatPackageSpec, uninstallPackage, uninstallPackageSelection } from "../lib/armory-api"
 import { withoutRemovedPackages, type DevicePackageQueries } from "../lib/device-package-queries"
-import type { InstalledPackage, RemoteDevice, RemovalReceipt, UninstallPhase } from "../lib/types"
+import type { InstalledPackage, RemoteDevice, RemovalOutcome, RemovalReceipt, UninstallPhase } from "../lib/types"
 import { IconAction } from "./IconAction"
 import { PackageIcon, TrashIcon } from "./Icons"
 import { useOperationApproval } from "./OperationApprovalDialog"
@@ -19,10 +19,19 @@ type Inventory =
   | { status: "ready"; items: InstalledPackage[] }
 
 type DependencyWarning = Exclude<RemovalReceipt, { kind: "uninstalled" }>
+type DevicePackagesProps = { device: RemoteDevice; queries: DevicePackageQueries }
+type RemovalPlan = {
+  device: RemoteDevice
+  inventoryDevice: RemoteDevice
+  queries: DevicePackageQueries
+  items: InstalledPackage[]
+  batch: boolean
+}
 type Removal =
   | { status: "ready" }
   | { status: "running"; phase: UninstallPhase | "waiting" }
   | { status: "blocked"; warning: DependencyWarning }
+  | { status: "failed" | "unconfirmed" | "paused" }
   | { status: "done" }
 
 const uninstallStatus: Record<Extract<UninstallPhase, string> | "waiting", string> = {
@@ -55,7 +64,13 @@ function BranchArrow() {
   </svg>
 }
 
-export function DevicePackages(props: { device: RemoteDevice; queries: DevicePackageQueries }) {
+export function DevicePackages(props: DevicePackagesProps) {
+  return <Show when={JSON.stringify([props.device.alias, props.device.url])} keyed>
+    {(_identity) => <DeviceInventory device={props.device} queries={props.queries} />}
+  </Show>
+}
+
+function DeviceInventory(props: DevicePackagesProps) {
   const [inventory, setInventory] = createSignal<Inventory>({ status: "loading" })
   const inventoryStatus = createMemo(() => inventory().status)
   const groups = createMemo(() => {
@@ -63,13 +78,25 @@ export function DevicePackages(props: { device: RemoteDevice; queries: DevicePac
     return state.status === "ready" ? groupPackages(state.items) : []
   })
   const [revision, refresh] = createSignal(0)
-  const [selected, setSelected] = createSignal<InstalledPackage | null>(null)
+  const [checked, setChecked] = createSignal(new Set<string>())
+  const installed = createMemo(() => {
+    const state = inventory()
+    return new Map(state.status === "ready" ? state.items.map((pkg) => [formatPackageSpec(pkg), pkg] as const) : [])
+  })
+  const selectedItems = createMemo(() => [...checked()].flatMap((spec) => {
+    const pkg = installed().get(spec)
+    return pkg?.version ? [pkg] : []
+  }))
+  const [plan, setPlan] = createSignal<RemovalPlan | null>(null)
+  const [index, setIndex] = createSignal(0)
+  const selected = () => plan()?.items[index()]
   const [removal, setRemoval] = createSignal<Removal>({ status: "ready" })
   const [removeError, setRemoveError] = createSignal("")
   const [ignoreScripts, setIgnoreScripts] = createSignal(false)
   const [forceRemove, setForceRemove] = createSignal(false)
   const approval = useOperationApproval(setRemoveError)
   const removing = () => removal().status === "running"
+  const optionsLocked = () => removing() || Boolean(plan()?.batch && removal().status !== "ready")
   const warning = () => {
     const state = removal()
     return state.status === "blocked" ? state.warning : null
@@ -81,13 +108,21 @@ export function DevicePackages(props: { device: RemoteDevice; queries: DevicePac
   const progressText = () => {
     const state = removal()
     if (state.status !== "running") return ""
-    return uninstallStatus[typeof state.phase === "string" ? state.phase : "remove_registration"]
+    const phase = uninstallStatus[typeof state.phase === "string" ? state.phase : "remove_registration"]
+    return plan()?.batch ? `${spec()} · ${phase}` : phase
   }
   const progressEntries = () => {
     const state = removal()
     if (state.status !== "running" || typeof state.phase === "string") return ""
     const { completed, total } = state.phase.registration_entries
     return `${completed}/${total} 项`
+  }
+  function itemStatus(position: number) {
+    if (position !== index()) return position < index() ? "已卸载" : "待卸载"
+    if (removing()) return "卸载中"
+    if (removal().status === "failed") return "卸载失败"
+    if (removal().status === "unconfirmed") return "结果未确认"
+    return warning() ? "等待确认" : "待卸载"
   }
 
   const pending = new Map<Element, () => void>()
@@ -113,71 +148,109 @@ export function DevicePackages(props: { device: RemoteDevice; queries: DevicePac
   })
 
   let inventoryStart: HTMLDivElement | undefined
-  let removeTrigger: HTMLButtonElement | undefined
-  function openRemoval(pkg: InstalledPackage) {
+  let removeTrigger: HTMLElement | undefined
+  let disposed = false
+  let inFlight = false
+  onCleanup(() => { disposed = true })
+  function openRemoval(items: InstalledPackage[], trigger: HTMLElement, batch = false) {
+    if (!items.length || inFlight) return
+    removeTrigger = trigger
     setRemoveError("")
     setRemoval({ status: "ready" })
     setForceRemove(false)
     setIgnoreScripts(false)
-    setSelected(pkg)
+    setIndex(0)
+    setPlan({
+      device: { ...props.device }, inventoryDevice: props.device, queries: props.queries,
+      items: items.map((pkg) => ({ ...pkg })), batch,
+    })
   }
 
-  async function confirmRemove(force: boolean) {
-    const pkg = selected()
-    const blocked = warning()
-    if (!pkg || removing()) return
-    const { device, queries } = props
-    const applyCompleted = (completed: string[]) => {
-      if (!completed.length) return
-      const removed = new Set(completed)
-      queries.applyRemoval(device, removed)
-      if (props.device === device && props.queries === queries) {
-        setInventory((state) => state.status === "ready"
-          ? { status: "ready", items: withoutRemovedPackages(state.items, removed) }
-          : state)
-      }
+  function isCurrent(run: RemovalPlan) {
+    return !disposed && plan() === run && props.device.alias === run.device.alias && props.device.url === run.device.url
+  }
+
+  function applyCompleted(run: RemovalPlan, completed: string[]) {
+    if (!completed.length) return
+    const removed = new Set(completed)
+    if (run.inventoryDevice.alias === run.device.alias && run.inventoryDevice.url === run.device.url) {
+      run.queries.applyRemoval(run.inventoryDevice, removed)
     }
-    let active = true
-    setRemoval({ status: "running", phase: "waiting" })
+    if (!isCurrent(run)) return
+    if (props.device !== run.inventoryDevice || props.queries !== run.queries) props.queries.applyRemoval(props.device, removed)
+    setInventory((state) => state.status === "ready"
+      ? { status: "ready", items: withoutRemovedPackages(state.items, removed) }
+      : state)
+    setChecked((prev) => new Set([...prev].filter((spec) => !removed.has(spec))))
+  }
+
+  async function removeItem(run: RemovalPlan, pkg: InstalledPackage, options: { force: boolean; ignoreScripts: boolean },
+    onProgress: (phase: UninstallPhase) => void): Promise<RemovalOutcome> {
+    if (run.batch || !pkg.version || options.ignoreScripts) {
+      return uninstallPackageSelection(run.device, pkg, options, approval.onEvent, onProgress)
+    }
+    const result = await uninstallPackage(run.device, pkg, options.force, approval.onEvent, onProgress)
+    const spec = formatPackageSpec(pkg)
+    return result.kind === "uninstalled" ? { completed: [spec] } : { completed: [], stopped: { ...result, package: spec } }
+  }
+
+  async function confirmRemove(override = false) {
+    const run = plan()
+    if (!run || !isCurrent(run) || inFlight) return
+    const start = index()
+    const force = forceRemove()
+    const skipScripts = ignoreScripts()
+    let blocked = warning()
+    inFlight = true
     setRemoveError("")
     try {
-      const onProgress = (phase: UninstallPhase) => { if (active) setRemoval({ status: "running", phase }) }
-      let result: RemovalReceipt = { kind: "uninstalled" }
-      if (!pkg.version || ignoreScripts()) {
-        const outcome = await uninstallPackageSelection(device, pkg, { force, ignoreScripts: ignoreScripts() }, approval.onEvent, onProgress)
-        applyCompleted(outcome.completed)
-        const stop = outcome.stopped
-        if (stop?.kind === "dependents") result = { kind: "dependents", packages: stop.packages }
-        else if (stop?.kind === "dependencyCheckFailed") result = { kind: "dependencyCheckFailed", reason: stop.reason }
-        else if (stop) {
-          const reason = "reason" in stop ? stop.reason : stop.kind === "missingScript" ? "缺少卸载脚本" : "设备不再包含所选版本"
-          const completed = outcome.completed.length ? `已卸载 ${outcome.completed.join("、")}。` : ""
-          setRemoveError(`${completed}${stop.package}：${reason}`)
-          setRemoval({ status: "ready" })
-          return
+      for (let i = start; i < run.items.length; i++) {
+        if (!isCurrent(run)) return
+        setIndex(i)
+        setRemoval({ status: "running", phase: "waiting" })
+        let active = true
+        try {
+          const options = { force: force || (override && i === start), ignoreScripts: skipScripts }
+          const { completed, stopped } = await removeItem(run, run.items[i], options, (phase) => {
+            if (active && isCurrent(run)) setRemoval({ status: "running", phase })
+          })
+          applyCompleted(run, completed)
+          if (!isCurrent(run)) return
+          if (stopped) {
+            if (stopped.kind === "dependents" || stopped.kind === "dependencyCheckFailed") {
+              setRemoval({ status: "blocked", warning: stopped })
+              return
+            }
+            const reason = "reason" in stopped ? stopped.reason : stopped.kind === "missingScript" ? "缺少卸载脚本" : "设备不再包含所选版本"
+            setRemoveError(`${completed.length ? `已卸载 ${completed.join("、")}。` : ""}${stopped.package}：${reason}`)
+            if (run.batch && completed.includes(formatPackageSpec(run.items[i]))) {
+              setIndex(i + 1)
+              setRemoval({ status: "paused" })
+            } else {
+              setRemoval({ status: stopped.kind === "unconfirmed" ? "unconfirmed" : "failed" })
+            }
+            return
+          }
+          blocked = null
+        } finally {
+          active = false
         }
-      } else {
-        result = await uninstallPackage(device, pkg, force, approval.onEvent, onProgress)
-        if (result.kind === "uninstalled") applyCompleted([formatPackageSpec(pkg)])
-      }
-      if (result.kind !== "uninstalled") {
-        setRemoval({ status: "blocked", warning: result })
-        return
       }
       setRemoval({ status: "done" })
-      setSelected(null)
+      setPlan(null)
     } catch (reason) {
+      if (!isCurrent(run)) return
       setRemoveError(errorMessage(reason))
-      setRemoval(blocked ? { status: "blocked", warning: blocked } : { status: "ready" })
+      setRemoval(blocked ? { status: "blocked", warning: blocked } : { status: "failed" })
     } finally {
-      active = false
+      inFlight = false
     }
   }
 
   const branchState = new Map<string, boolean>()
   function VersionRow(row: { pkg: InstalledPackage; nested?: true }) {
-    const pkg = row.pkg
-    const [description, setDescription] = createSignal(pkg.description ?? undefined)
+    const rowSpec = () => formatPackageSpec(row.pkg)
+    const [description, setDescription] = createSignal(row.pkg.description ?? undefined)
     let observed: Element | undefined
     onCleanup(() => {
       if (observed) {
@@ -187,7 +260,7 @@ export function DevicePackages(props: { device: RemoteDevice; queries: DevicePac
     })
     function loadDescription(el: Element) {
       if (description()) return
-      const load = () => { void props.queries.description(pkg).then(setDescription) }
+      const load = () => { void props.queries.description(row.pkg).then(setDescription) }
       if (!observer) { load(); return }
       observed = el
       pending.set(el, load)
@@ -195,20 +268,32 @@ export function DevicePackages(props: { device: RemoteDevice; queries: DevicePac
     }
     return (
       <li class="package-tree-row package-tree-leaf" ref={loadDescription}>
-        <span class="package-tree-label mono" translate="no">
+        <label class="package-tree-label mono cursor-pointer" translate="no">
+          <Show when={row.pkg.version}>
+            <Checkbox aria-label={`选择 ${rowSpec()}`} checked={checked().has(rowSpec())}
+              onCheckedChange={(value) => {
+                const spec = rowSpec()
+                setChecked((prev) => {
+                  const next = new Set(prev)
+                  if (value === true) next.add(spec)
+                  else next.delete(spec)
+                  return next
+                })
+              }}><CheckboxIndicator /></Checkbox>
+          </Show>
           <Show when={!row.nested}><PackageIcon size={14} class="shrink-0 text-[var(--ctl-fg)]" /></Show>
-          <span class="truncate">{row.nested ? `v${pkg.version}` : pkg.name}</span>
-        </span>
+          <span class="truncate">{row.nested ? `v${row.pkg.version}` : row.pkg.name}</span>
+        </label>
         <span class="package-tree-description truncate">
           <Show when={description() !== undefined} fallback={<span aria-hidden="true" class="skeleton-shimmer block h-2 w-24 max-w-full" />}>
             {description()?.trim()}
           </Show>
         </span>
         <Show when={!row.nested}>
-          <span class="package-tree-meta mono truncate" translate="no">v{pkg.version}</span>
+          <span class="package-tree-meta mono truncate" translate="no">v{row.pkg.version}</span>
         </Show>
-        <IconAction label={`从 ${props.device.alias} 卸载 ${formatPackageSpec(pkg)}`} tip="卸载" destructive
-          onClick={(event) => { removeTrigger = event.currentTarget; openRemoval(pkg) }}>
+        <IconAction label={`从 ${props.device.alias} 卸载 ${rowSpec()}`} tip="卸载" destructive
+          onClick={(event) => openRemoval([row.pkg], event.currentTarget)}>
           <TrashIcon />
         </IconAction>
       </li>
@@ -234,6 +319,13 @@ export function DevicePackages(props: { device: RemoteDevice; queries: DevicePac
     }
     return (
       <Show when={groups().length > 0} fallback={<div class="px-4 py-3 text-[12px] text-[var(--ctl-fg)]">暂无已安装软件包</div>}>
+      <Show when={selectedItems().length}>
+        <div class="flex justify-end px-3 pt-2">
+          <Button class="ghost-btn" onClick={(event) => openRemoval(selectedItems(), event.currentTarget, true)}>
+            卸载所选（{selectedItems().length}）
+          </Button>
+        </div>
+      </Show>
       <ul class="package-tree" aria-label={`${props.device.alias} 软件包清单`}>
         <For each={groups()} keyed={(group) => group.namespace}>{(group) => {
           const namespace = group().namespace
@@ -252,7 +344,9 @@ export function DevicePackages(props: { device: RemoteDevice; queries: DevicePac
                       const versions = () => pack()[1]
                       const id = namespace === "global" ? name : `@${namespace}/${name}`
                       return (
-                        <Show when={versions().length > 1} fallback={<VersionRow pkg={versions()[0]} />}>
+                        <Show when={versions().length > 1} fallback={
+                          <Show when={versions()[0]} keyed>{(pkg) => <VersionRow pkg={pkg} />}</Show>
+                        }>
                         <li>
                           <Collapsible aria-label={`软件包 ${id}`} defaultOpen={branchState.get(id) ?? false}
                             onOpenChange={(open) => branchState.set(id, open)}>
@@ -263,7 +357,7 @@ export function DevicePackages(props: { device: RemoteDevice; queries: DevicePac
                               </CollapsibleTrigger>
                               <span class="package-tree-meta truncate">{versions().length} 个版本</span>
                               <IconAction label={`从 ${props.device.alias} 卸载 ${id} 的全部版本`} tip="卸载全部版本" destructive
-                                onClick={(event) => { removeTrigger = event.currentTarget; openRemoval({ ...versions()[0], version: "" }) }}><TrashIcon /></IconAction>
+                                onClick={(event) => openRemoval([{ ...versions()[0], version: "" }], event.currentTarget)}><TrashIcon /></IconAction>
                             </div>
                             <CollapsiblePanel>
                               <ul class="package-tree-children" aria-label={`${id} 已安装版本`}>
@@ -289,13 +383,25 @@ export function DevicePackages(props: { device: RemoteDevice; queries: DevicePac
   return (
     <div class="border-t border-[var(--line)]" ref={inventoryStart} tabindex={-1}>
       {renderInventory()}
-      <AlertDialog open={Boolean(selected())} onOpenChange={(open) => { if (!open && !removing()) setSelected(null) }}>
+      <AlertDialog open={Boolean(plan())} onOpenChange={(open) => { if (!open && !inFlight) setPlan(null) }}>
         <AlertDialogBackdrop />
         <AlertDialogContent class="modal-panel"
           finalFocus={() => removal().status !== "done" && removeTrigger?.isConnected ? removeTrigger : inventoryStart ?? null}>
           <div class="modal-header"><AlertDialogTitle>卸载软件包</AlertDialogTitle></div>
           <div class="modal-body">
-            <AlertDialogDescription class="break-words"><code class="mono">{spec()}</code><Show when={selected() && !selected()?.version}>（全部版本）</Show> · {props.device.alias}</AlertDialogDescription>
+            <Show when={plan()?.batch} fallback={
+              <AlertDialogDescription class="break-words"><code class="mono">{spec()}</code><Show when={selected() && !selected()?.version}>（全部版本）</Show> · {plan()?.device.alias}</AlertDialogDescription>
+            }>
+              <AlertDialogDescription>设备：{plan()?.device.alias}</AlertDialogDescription>
+              <ol aria-label="所选卸载版本" class="mt-2 space-y-1.5 text-[13px]">
+                <For each={plan()?.items}>{(pkg, pos) => (
+                  <li class="flex items-baseline justify-between gap-2">
+                    <code class="mono break-all">{formatPackageSpec(pkg)}</code>
+                    <span class="shrink-0 text-[var(--fg-secondary)]">{itemStatus(pos())}</span>
+                  </li>
+                )}</For>
+              </ol>
+            </Show>
             <Show when={warning()} fallback={<p class="mt-2 text-[13px] text-[var(--fg-secondary)]">卸载脚本也可能删除其他包共用的文件。</p>}>
               {(issue) => {
                 const checked = issue()
@@ -311,11 +417,11 @@ export function DevicePackages(props: { device: RemoteDevice; queries: DevicePac
               <summary class="cursor-pointer">卸载选项</summary>
               <div class="flex flex-wrap gap-x-4">
                 <label class="inline-flex min-h-11 cursor-pointer items-center gap-2">
-                  <Checkbox aria-label="跳过卸载前后钩子" disabled={removing()} checked={ignoreScripts()} onCheckedChange={(value) => setIgnoreScripts(value === true)}><CheckboxIndicator /></Checkbox>
+                  <Checkbox aria-label="跳过卸载前后钩子" disabled={optionsLocked()} checked={ignoreScripts()} onCheckedChange={(value) => setIgnoreScripts(value === true)}><CheckboxIndicator /></Checkbox>
                   <span>跳过卸载前后钩子</span>
                 </label>
                 <label class="inline-flex min-h-11 cursor-pointer items-center gap-2">
-                  <Checkbox aria-label="强制卸载" disabled={removing()} checked={forceRemove()} onCheckedChange={(value) => setForceRemove(value === true)}><CheckboxIndicator /></Checkbox>
+                  <Checkbox aria-label="强制卸载" disabled={optionsLocked()} checked={forceRemove()} onCheckedChange={(value) => setForceRemove(value === true)}><CheckboxIndicator /></Checkbox>
                   <span>强制卸载</span>
                 </label>
               </div>
@@ -329,14 +435,14 @@ export function DevicePackages(props: { device: RemoteDevice; queries: DevicePac
           <div class="modal-footer">
             <Show when={warning()}>
               <Button class="danger-btn me-auto" data-variant="solid" pendingAnnouncement=""
-                data-agent-confirm={`跳过依赖检查并卸载 ${props.device.alias} 上的 ${spec()}`}
+                data-agent-confirm={`跳过依赖检查并卸载 ${plan()?.device.alias} 上的 ${spec()}`}
                 onClick={() => confirmRemove(true)}>仍要卸载</Button>
             </Show>
-            <AlertDialogClose class="ghost-btn" disabled={removing()}>取消</AlertDialogClose>
-            <Show when={!warning()}>
+            <AlertDialogClose class="ghost-btn" disabled={removing()}>{selected() ? "取消" : "关闭"}</AlertDialogClose>
+            <Show when={selected() && !warning()}>
               <Button class="danger-btn" data-variant="solid" pendingAnnouncement="" disabled={removing()}
-                data-agent-confirm={`卸载 ${props.device.alias} 上的 ${spec()}`}
-                onClick={() => confirmRemove(forceRemove())}>{removing() ? "卸载中…" : forceRemove() ? "确认强制卸载" : "确认卸载"}</Button>
+                data-agent-confirm={`卸载 ${plan()?.device.alias} 上的 ${plan()?.items.slice(index()).map(formatPackageSpec).join("、")}`}
+                onClick={() => confirmRemove()}>{removing() ? "卸载中…" : removal().status === "paused" ? "继续卸载" : forceRemove() ? "确认强制卸载" : "确认卸载"}</Button>
             </Show>
           </div>
           {approval.dialog()}

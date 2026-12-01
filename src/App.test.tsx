@@ -1737,6 +1737,113 @@ describe("Armory Desktop", () => {
       false, expect.any(Function), expect.any(Function))
   })
 
+  test("keeps selected device packages independent and cancels without uninstalling", async () => {
+    const user = userEvent.setup()
+    const tool = { namespace: "qa", name: "tool", version: "1.0.0" }
+    const viewer = { ...tool, name: "viewer" }
+    vi.spyOn(armoryApi, "listInstalledPackages").mockResolvedValue([tool, viewer])
+    const remove = vi.spyOn(armoryApi, "uninstallPackage")
+    const removeSelection = vi.spyOn(armoryApi, "uninstallPackageSelection").mockResolvedValue({ completed: ["@qa/viewer@1.0.0"] })
+    render(() => <App />)
+    await user.click(screen.getByRole("button", { name: "设备配置" }))
+    const first = within(await screen.findByRole("region", { name: "设备 sylix-demo-01" }))
+    const second = within(screen.getByRole("region", { name: "设备 sylix-demo-02" }))
+    await user.click(first.getByRole("button", { name: "sylix-demo-01 已安装软件包" }))
+    await user.click(second.getByRole("button", { name: "sylix-demo-02 已安装软件包" }))
+    const toolLabel = "选择 @qa/tool@1.0.0"
+    const viewerLabel = "选择 @qa/viewer@1.0.0"
+    await user.click(await first.findByRole("checkbox", { name: toolLabel }))
+    await user.click(await second.findByRole("checkbox", { name: viewerLabel }))
+    expect(second.getByRole("checkbox", { name: toolLabel, checked: false })).toBeTruthy()
+    expect(first.getByRole("checkbox", { name: viewerLabel, checked: false })).toBeTruthy()
+    await user.click(first.getByRole("checkbox", { name: viewerLabel }))
+    await user.click(first.getByRole("button", { name: /卸载所选/ }))
+    let dialog = within(await screen.findByRole("alertdialog"))
+    await user.click(dialog.getByRole("button", { name: "取消" }))
+    expect(remove).not.toHaveBeenCalled()
+    expect(removeSelection).not.toHaveBeenCalled()
+
+    await user.click(second.getByRole("button", { name: /卸载所选/ }))
+    dialog = within(await screen.findByRole("alertdialog"))
+    await user.click(dialog.getByRole("button", { name: "确认卸载" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(removeSelection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ alias: "sylix-demo-02" }),
+      viewer, { force: false, ignoreScripts: false }, expect.any(Function), expect.any(Function))
+    expect(second.queryByRole("checkbox", { name: viewerLabel })).toBeNull()
+    expect(second.getByRole("checkbox", { name: toolLabel })).toBeTruthy()
+    expect(first.getByRole("checkbox", { name: viewerLabel })).toBeTruthy()
+  })
+
+  test("removes selected device packages serially and retries or forces only the stopped version", async () => {
+    const user = userEvent.setup()
+    const first = { namespace: "qa", name: "alpha", version: "1.0.0" }
+    const stopped = { ...first, name: "tool" }
+    const spare = { ...stopped, version: "2.0.0" }
+    const last = { ...stopped, version: "3.0.0" }
+    vi.spyOn(armoryApi, "listInstalledPackages").mockResolvedValue([first, stopped, spare, last])
+    const pending = Promise.withResolvers<import("./lib/types").RemovalOutcome>()
+    const remove = vi.spyOn(armoryApi, "uninstallPackageSelection")
+      .mockImplementation(async (_device, pkg) => ({ completed: [armoryApi.formatPackageSpec(pkg)] }))
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error("设备不可写"))
+      .mockResolvedValueOnce({ completed: [], stopped: { kind: "dependents", package: "@qa/tool@1.0.0", packages: ["@qa/consumer@2.0.0"] } })
+    const sent = () => remove.mock.calls.map(([, pkg, options]) => [pkg, options.force])
+    render(() => <App />)
+    await user.click(screen.getByRole("button", { name: "设备配置" }))
+    const device = within(await screen.findByRole("region", { name: "设备 sylix-demo-01" }))
+    await user.click(device.getByRole("button", { name: "sylix-demo-01 已安装软件包" }))
+    await user.click(await device.findByRole("button", { name: "软件包 @qa/tool" }))
+    for (const spec of ["@qa/alpha@1.0.0", "@qa/tool@1.0.0", "@qa/tool@3.0.0"]) {
+      await user.click(device.getByRole("checkbox", { name: `选择 ${spec}` }))
+    }
+    await user.click(device.getByRole("button", { name: /卸载所选/ }))
+    const dialog = within(await screen.findByRole("alertdialog"))
+    const list = within(dialog.getByRole("list", { name: "所选卸载版本" }))
+    expect(list.getAllByRole("listitem").map((item) => item.querySelector("code")?.textContent))
+      .toEqual(["@qa/alpha@1.0.0", "@qa/tool@1.0.0", "@qa/tool@3.0.0"])
+    await user.click(dialog.getByRole("button", { name: "确认卸载" }))
+    expect(sent()).toEqual([[first, false]])
+    pending.resolve({ completed: ["@qa/alpha@1.0.0"] })
+    expect((await dialog.findByRole("alert")).textContent).toContain("设备不可写")
+    expect(sent()).toEqual([[first, false], [stopped, false]])
+    expect(device.queryByText("alpha")).toBeNull()
+
+    await user.click(dialog.getByRole("button", { name: "确认卸载" }))
+    await dialog.findByText("@qa/consumer@2.0.0")
+    expect(sent()).toEqual([[first, false], [stopped, false], [stopped, false]])
+    await user.click(dialog.getByText("卸载选项"))
+    await user.click(dialog.getByRole("checkbox", { name: "强制卸载" }))
+    await user.click(dialog.getByRole("button", { name: "仍要卸载" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(sent()).toEqual([[first, false], [stopped, false], [stopped, false], [stopped, true], [last, false]])
+    expect(device.getAllByRole("checkbox", { name: /^选择 @qa\// })).toHaveLength(1)
+    expect(device.getByRole("checkbox", { name: "选择 @qa/tool@2.0.0" })).toBeTruthy()
+  })
+
+  test("continues after a reported cleanup failure without replaying a completed uninstall", async () => {
+    const user = userEvent.setup()
+    const tool = { namespace: "qa", name: "tool", version: "1.0.0" }
+    const viewer = { ...tool, name: "viewer" }
+    vi.spyOn(armoryApi, "listInstalledPackages").mockResolvedValue([tool, viewer])
+    const remove = vi.spyOn(armoryApi, "uninstallPackageSelection")
+      .mockResolvedValueOnce({ completed: ["@qa/tool@1.0.0"], stopped: { kind: "unconfirmed", package: "@qa/tool@1.0.0", reason: "未确认释放设备锁" } })
+      .mockResolvedValueOnce({ completed: ["@qa/viewer@1.0.0"] })
+    render(() => <App />)
+    await user.click(screen.getByRole("button", { name: "设备配置" }))
+    await user.click(await screen.findByRole("button", { name: "sylix-demo-01 已安装软件包" }))
+    for (const spec of ["@qa/tool@1.0.0", "@qa/viewer@1.0.0"]) {
+      await user.click(await screen.findByRole("checkbox", { name: `选择 ${spec}` }))
+    }
+    await user.click(screen.getByRole("button", { name: /卸载所选/ }))
+    const dialog = within(await screen.findByRole("alertdialog"))
+    await user.click(dialog.getByRole("button", { name: "确认卸载" }))
+    expect((await dialog.findByRole("alert")).textContent).toContain("未确认释放设备锁")
+    expect(remove).toHaveBeenCalledTimes(1)
+    await user.click(dialog.getByRole("button", { name: "继续卸载" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(remove.mock.calls.map(([, pkg]) => pkg)).toEqual([tool, viewer])
+  })
+
   test("shows reported uninstall phases through retry and approval, closing only after completion", async () => {
     const user = userEvent.setup()
     const uninstall = vi.spyOn(armoryApi, "uninstallPackage")
