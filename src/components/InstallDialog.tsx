@@ -147,9 +147,12 @@ export function InstallDialog(props: InstallDialogProps) {
   const [skipUnpack, setSkipUnpack] = createSignal(false)
   const [platform, setPlatform] = createSignal("")
   const [arch, setArch] = createSignal("")
-  const [executing, setExecuting] = createSignal(false)
+  const [batch, setBatch] = createSignal<
+    { status: "prepare" | "running" } | { status: "finished"; summary?: BatchInstallSummary }
+  >({ status: "prepare" })
+  const executing = () => batch().status === "running"
+  const finished = () => batch().status === "finished"
   const [progressMap, setProgressMap] = createSignal<Record<string, InstallTaskResult>>({})
-  const [summary, setSummary] = createSignal<BatchInstallSummary | null>(null)
   const [errorMessage, setErrorMessage] = createSignal("")
   const [checks, setChecks] = createSignal<InstallCheck[]>([])
   const [checking, setChecking] = createSignal(false)
@@ -183,7 +186,7 @@ export function InstallDialog(props: InstallDialogProps) {
         setPlatform("")
         setArch("")
         setProgressMap({})
-        setSummary(null)
+        setBatch({ status: "prepare" })
         setErrorMessage("")
       }
       wasOpen = open
@@ -213,13 +216,17 @@ export function InstallDialog(props: InstallDialogProps) {
     () =>
       sourceCount() > 0 &&
       selectedDevices().length > 0 &&
-      !executing() && !checking()
+      batch().status === "prepare" && !checking()
   )
 
-  const batchResults = createMemo(() => Object.values(progressMap()))
+  const batchResults = createMemo(() => Object.values(progressMap()).map((row): InstallTaskResult =>
+    finished() && (row.status === "queued" || row.status === "running")
+      ? { ...row, status: "unconfirmed", message: "" }
+      : row
+  ))
   const issues = createMemo(() => {
-    const batch = summary()
-    return batch ? formatInstallIssues(batch) : ""
+    const current = batch()
+    return current.status === "finished" && current.summary ? formatInstallIssues(current.summary) : ""
   })
 
   function changeDeviceSelection(aliases: string[]) {
@@ -258,10 +265,7 @@ export function InstallDialog(props: InstallDialogProps) {
   async function handleStartInstall() {
     if (!canExecute()) return
     invalidateCheck()
-    setExecuting(true)
-    setErrorMessage("")
-    setSummary(null)
-
+    setBatch({ status: "running" })
     setProgressMap({})
 
     try {
@@ -295,13 +299,11 @@ export function InstallDialog(props: InstallDialogProps) {
         completedMap[taskKey(item.repoAlias, item.repoUrl, item.package, item.device)] = item
       }
       setProgressMap(completedMap)
-      setSummary(result)
+      setBatch({ status: "finished", summary: result })
       props.onInstallCompleted?.(result)
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err))
-    } finally {
-      setForceUpgrade(false)
-      setExecuting(false)
+      setBatch({ status: "finished" })
     }
   }
 
@@ -325,10 +327,10 @@ export function InstallDialog(props: InstallDialogProps) {
         <div class="modal-header shrink-0">
           <div class="min-w-0">
             <DialogTitle class="text-[14px] font-semibold tracking-tight text-[var(--fg)]">
-              安装软件包到设备
+              {finished() ? "安装结果" : "安装软件包到设备"}
             </DialogTitle>
             <DialogDescription class="sr-only">
-              选择要安装软件包的设备
+              {finished() ? "查看本次安装结果" : "选择要安装软件包的设备"}
             </DialogDescription>
           </div>
           <DialogClose
@@ -344,6 +346,7 @@ export function InstallDialog(props: InstallDialogProps) {
           class="modal-body flex flex-col gap-4"
           style={{ flex: "1", "min-height": "0", "overflow-y": "auto" }}
         >
+          <Show when={!finished()}>
           <Show when={props.source}>
             <label class="flex flex-col gap-1.5 text-[13px] text-[var(--fg-secondary)]">
               <span>{props.source === "local" ? "本地制品路径" : "软件包标识"}</span>
@@ -502,6 +505,7 @@ export function InstallDialog(props: InstallDialogProps) {
               </FieldSet>
             </Show>
           </section>
+          </Show>
 
           <Show when={errorMessage()}>
             <div role="alert" class="inset-panel flex items-center gap-2 text-[12.5px] text-[var(--status-red)]">
@@ -533,13 +537,15 @@ export function InstallDialog(props: InstallDialogProps) {
           </Show>
 
           <Show when={batchResults().length > 0}>
-            <section class="flex flex-col gap-2" aria-label="安装进度">
+            <section class="flex flex-col gap-2" aria-label={finished() ? "安装结果明细" : "安装进度"}>
+              <Show when={!finished() || issues()}>
               <div class="flex items-center justify-between gap-2 text-[12px] text-[var(--fg-secondary)]">
-                <span class="font-medium">进度</span>
+                <Show when={!finished()}><span class="font-medium">进度</span></Show>
                 <Show when={issues()}>
                   {(text) => <span class="tabular">{text()}</span>}
                 </Show>
               </div>
+              </Show>
               <div class="list-card">
                 <For each={batchResults()}>
                   {(item) => (
@@ -594,13 +600,13 @@ export function InstallDialog(props: InstallDialogProps) {
               ? batchResults().length ? `已结束 ${batchResults().filter(r => r.status !== "running" && r.status !== "queued").length} / ${taskCount()}` : "正在核对安装能力"
               : ""}
           </span>
+          <Show when={finished()} fallback={
           <div class="flex items-center gap-2">
-            <DialogClose class="ghost-btn" disabled={executing()}>
-              关闭
-            </DialogClose>
+            <Show when={!executing()}>
             <Button class="action-btn" disabled={!canExecute()} onClick={handleCheck}>
               检查安装
             </Button>
+            </Show>
             <Button
               class="primary-btn"
               disabled={!canExecute()}
@@ -616,6 +622,9 @@ export function InstallDialog(props: InstallDialogProps) {
               </span>
             </Button>
           </div>
+          }>
+            <DialogClose class="primary-btn">关闭</DialogClose>
+          </Show>
         </div>
         {props.approvalDialog?.()}
       </DialogContent>

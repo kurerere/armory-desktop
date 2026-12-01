@@ -156,6 +156,9 @@ describe("Armory Desktop", () => {
       expect(dialog.textContent).not.toContain("模拟安装完成：")
     })
 
+    expect(within(dialog).getByRole("heading", { name: "安装结果" })).toBeTruthy()
+    expect(within(dialog).queryByRole("button", { name: /开始安装|检查安装/ })).toBeNull()
+    expect(within(dialog).queryByRole("checkbox", { name: "全选" })).toBeNull()
     await user.click(within(dialog).getByRole("button", { name: "关闭" }))
     await waitFor(() => {
       expect(document.activeElement).toBe(rowInstallBtn)
@@ -177,7 +180,10 @@ describe("Armory Desktop", () => {
       expect(dialog.getByRole("button", { name: "开始安装 (0)" }).hasAttribute("disabled")).toBe(true)
       await user.click(dialog.getByRole("checkbox", { name: "全选" }))
       expect(dialog.getByRole("button", { name: "开始安装 (1)" }).hasAttribute("disabled")).toBe(false)
-      await user.click(dialog.getByRole("button", { name: "关闭" }))
+      expect(dialog.queryByRole("button", { name: "关闭" })).toBeNull()
+      if (opening === 0) await user.click(dialog.getByRole("button", { name: "关闭安装窗口" }))
+      else await user.keyboard("{Escape}")
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "安装软件包到设备" })).toBeNull())
     }
   })
 
@@ -323,7 +329,7 @@ describe("Armory Desktop", () => {
     expect(dialog.getByRole("region", { name: "保留文件路径" }).textContent).toBe(retainedFiles.join("\n"))
   })
 
-  test("shows each device's real install stage and keeps the last batch's failures together", async () => {
+  test("shows each device's install stage and requires a new batch after mixed results", async () => {
     const user = userEvent.setup()
     const tasks = Promise.withResolvers<Awaited<ReturnType<typeof installPackages>>>()
     let update!: (task: InstallTaskResult) => void
@@ -369,14 +375,23 @@ describe("Armory Desktop", () => {
     await progress.findByText("[3/4] 正在备份旧版本文件（3/24）")
     expect(progress.getByText("[4/4] 正在写入并核实设备记录")).toBeTruthy()
     expect(progress.queryByText("已安装")).toBeNull()
-    tasks.resolve({ batchId: "test", total: 2, succeeded: 0, alreadyInstalled: 0, failed: 2, unconfirmed: 0, cancelled: 0, simulated: 0, results: resultRows })
-    await progress.findByText("失败 2")
-    expect(progress.queryByText(/成功 \d|已装同版 \d/)).toBeNull()
-    expect(progress.getAllByText("失败", { exact: true })).toHaveLength(2)
-    expect(progress.queryByText(/\[4\/4\]/)).toBeNull()
-    await user.click(dialog.getByRole("checkbox", { name: resultRows[0]!.device }))
-    expect(dialog.getByRole("button", { name: "开始安装 (1)" })).toBeTruthy()
-    expect(progress.getAllByText("失败", { exact: true })).toHaveLength(2)
+    expect(dialog.queryByRole("button", { name: "检查安装" })).toBeNull()
+    await user.keyboard("{Escape}")
+    expect(dialog.getByRole("button", { name: "关闭安装窗口" }).hasAttribute("disabled")).toBe(true)
+    const results: InstallTaskResult[] = [{ ...resultRows[0]!, status: "succeeded", message: "" }, resultRows[1]!]
+    tasks.resolve({ batchId: "test", total: 2, succeeded: 1, alreadyInstalled: 0, failed: 1, unconfirmed: 0, cancelled: 0, simulated: 0, results })
+    const outcome = within(await dialog.findByRole("region", { name: "安装结果明细" }))
+    expect(outcome.getByText("失败 1")).toBeTruthy()
+    expect(outcome.getByText(results[1]!.message)).toBeTruthy()
+    expect(outcome.getByText("已安装", { exact: true })).toBeTruthy()
+    expect(outcome.queryByText(/\[4\/4\]/)).toBeNull()
+    expect(dialog.queryByRole("button", { name: /开始安装|检查安装/ })).toBeNull()
+    await user.click(dialog.getByRole("button", { name: "关闭安装窗口" }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "安装结果" })).toBeNull())
+    await user.click(await screen.findByRole("button", { name: "安装 @sylixos/vsoa-core@1.4.2" }))
+    const reopened = within(await screen.findByRole("dialog", { name: "安装软件包到设备" }))
+    expect(reopened.getByText("目标设备（0/2）")).toBeTruthy()
+    expect(reopened.queryByRole("region", { name: "安装结果明细" })).toBeNull()
   })
 
   test("keeps selections from different mirrors and installs each source on both targets", async () => {
@@ -413,10 +428,10 @@ describe("Armory Desktop", () => {
 
     await waitFor(() => {
       expect(within(dialog).getAllByText("预览完成")).toHaveLength(4)
-      expect(within(dialog).getAllByText("@sylixos/vsoa-core@1.4.2")).toHaveLength(3)
-      expect(within(dialog).getAllByText("@acoinfo/vsoa-gateway@1.8.0")).toHaveLength(3)
-      expect(within(dialog).getAllByText("default")).toHaveLength(3)
-      expect(within(dialog).getAllByText("internal")).toHaveLength(3)
+      expect(within(dialog).getAllByText("@sylixos/vsoa-core@1.4.2")).toHaveLength(2)
+      expect(within(dialog).getAllByText("@acoinfo/vsoa-gateway@1.8.0")).toHaveLength(2)
+      expect(within(dialog).getAllByText("default")).toHaveLength(2)
+      expect(within(dialog).getAllByText("internal")).toHaveLength(2)
     })
   })
 
@@ -867,7 +882,11 @@ describe("Armory Desktop", () => {
     await user.click(install.getByRole("button", { name: "开始安装 (1)" }))
     await install.findByText("预览完成")
     expect(run.mock.calls[0]?.[0].options).toMatchObject({ forceUpgrade: true, reinstallSameVersion: false })
-    expect(option.getAttribute("aria-checked")).toBe("false")
+    await user.click(install.getByRole("button", { name: "关闭" }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "安装结果" })).toBeNull())
+    await user.click(await screen.findByRole("button", { name: "安装 @sylixos/vsoa-core@1.4.2" }))
+    const next = within(await screen.findByRole("dialog", { name: "安装软件包到设备" }))
+    expect(next.getByRole("checkbox", { name: "自动确认本批次升级", checked: false })).toBeTruthy()
   })
 
   test("uses install copy when a mismatched install record affects installation", async () => {

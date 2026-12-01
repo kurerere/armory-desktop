@@ -252,8 +252,26 @@ try {
         if (@($receipt.files).Count -ne 1 -or $receipt.files[0] -cne '/opt/armory-qa/tool') { throw 'Incorrect installed file inventory' }
         if ($receipt.scripts.uninst -cne '/var/lib/amr/@qa/stage@1.0.0/uninst.sh') { throw 'Incorrect uninstall script registration' }
     }
-    Activate (Wait-Value { Named '安装 @qa/stage@1.0.0' })
-    (Wait-Value { Named 'fixture-board' }).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    function Open-StageInstall {
+        $null = Wait-Value {
+            $board = Named 'fixture-board'
+            if ($board) { return $board }
+            $trigger = Named '安装 @qa/stage@1.0.0'
+            if ($trigger -and $trigger.Current.IsEnabled) { Activate $trigger }
+            Start-Sleep -Milliseconds 250
+        }
+        (Wait-Value { Named 'fixture-board' }).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    }
+    function Close-InstallResult {
+        $null = Wait-Value { Named '安装结果' }
+        if ((Named '开始安装 (1)') -or (Named '检查安装')) { throw 'Install actions remain available after the batch ended' }
+        Activate (Wait-Value { Named '关闭' })
+        $null = Wait-Value {
+            $trigger = Named '安装 @qa/stage@1.0.0'
+            $trigger -and $trigger.Current.HasKeyboardFocus -and !(Named '关闭安装窗口')
+        }
+    }
+    Open-StageInstall
     if ($Scenario -eq 'Upgrade') {
         $registry = "$env:ARMORY_QA_SSH_ROOT/var/lib/amr/@qa"
         $payloadDir = "$env:ARMORY_QA_SSH_ROOT/opt/armory-qa"
@@ -286,8 +304,9 @@ try {
         Show-UpgradePrompt
         Save-Window upgrade-dependents
         Activate (Wait-Value { Named '取消安装' })
-        $null = Wait-Value { $b=Named '开始安装 (1)'; if ($b -and $b.Current.IsEnabled -and !(Named '升级已安装的软件包？')) { $b } }
+        Close-InstallResult
         Assert-NoUpgradeWrites
+        Open-StageInstall
         Show-UpgradePrompt
         Activate (Wait-Value { Named '确认升级' })
         $null = Wait-Value { Named '已安装' }
@@ -318,8 +337,9 @@ try {
             $null = Wait-Value { Named '/opt/armory-qa/tool' }
             Save-Window overwrite
             Activate $cancel
-            $null = Wait-Value { $b=Named '开始安装 (1)'; if ($b -and $b.Current.IsEnabled) { $b } }
+            Close-InstallResult
             if ([IO.File]::ReadAllText($tool) -cne 'existing-unregistered-file' -or (Test-Path -LiteralPath $record)) { throw 'Declined overwrite modified device' }
+            Open-StageInstall
             Activate (Named '开始安装 (1)')
             Activate (Wait-Value { Named '仅本次覆盖' })
         }
@@ -331,11 +351,15 @@ try {
         if ($Scenario -eq 'Lifecycle' -and [IO.File]::ReadAllText($trace) -cne "preinst`npostinst`n") { throw 'Incorrect installation hook order' }
         $fetchTime=(Get-Item -LiteralPath $env:ARMORY_FIXTURE_CLOCK).LastWriteTimeUtc
         if ($Scenario -eq 'Native') { [IO.File]::WriteAllText($tool, 'modified-on-device') }
+        Close-InstallResult
+        Open-StageInstall
         Activate (Wait-Value { $b=Named '开始安装 (1)'; if ($b -and $b.Current.IsEnabled) { $b } })
         $null=Wait-Value { Named '同版已跳过' }
         if ((Get-Item -LiteralPath $env:ARMORY_FIXTURE_CLOCK).LastWriteTimeUtc -ne $fetchTime) { throw 'Same-version install fetched a second payload' }
         if ($Scenario -eq 'Native') {
             if ([IO.File]::ReadAllText($tool) -cne 'modified-on-device') { throw 'Default same-version install changed the device file' }
+            Close-InstallResult
+            Open-StageInstall
             $overwrite = (Wait-Value { Named '覆盖安装同版本' }).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
             if ($overwrite.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw 'Same-version overwrite was enabled by default' }
             $overwrite.Toggle()
