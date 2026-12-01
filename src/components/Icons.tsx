@@ -70,8 +70,8 @@ export function DeviceIcon(props: IconProps) {
 export function SettingsIcon(props: IconProps) {
   return (
     <svg {...baseProps(props)}>
-      <circle cx="8" cy="8" r="2.15" />
-      <path d="M8 2.25V3.5M8 12.5V13.75M2.25 8H3.5M12.5 8H13.75M3.9 3.9L4.8 4.8M11.2 11.2L12.1 12.1M12.1 3.9L11.2 4.8M4.8 11.2L3.9 12.1" />
+      <path d="M7 1.5h2l.25 1.6 1.35.6 1.25-1 1.45 1.45-1 1.25.6 1.35 1.6.25v2l-1.6.25-.6 1.35 1 1.25-1.45 1.45-1.25-1-1.35.6L9 14.5H7l-.25-1.6-1.35-.6-1.25 1-1.45-1.45 1-1.25-.6-1.35L1.5 9V7l1.6-.25.6-1.35-1-1.25L4.15 2.7l1.25 1 1.35-.6Z" />
+      <circle cx="8" cy="8" r="2.2" />
     </svg>
   )
 }
